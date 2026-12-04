@@ -10,7 +10,8 @@
     "noEmit": true,
     "jsx": "react-jsx",
     "strict": true,
-    "types": ["vite/client", "node"]
+    "types": ["vite/client"]
   },
-  "include": ["src", "../shared"]
+  "include": ["src"],
+  "exclude": ["../shared"]
 }

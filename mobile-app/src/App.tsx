@@ -62,19 +62,23 @@ function deslocarDiasISO(dataISO: string, deltaDias: number): string {
   return dt.toISOString().split('T')[0];
 }
 
-function calcularProximaData(dataBaseISO: string, periodicidade: PeriodicidadeContrato): string {
+function adicionarMesesISO(dataBaseISO: string, meses: number): string {
   const base = dataBaseISO || new Date().toISOString().split('T')[0];
   const dt = new Date(`${base}T12:00:00`);
-  const meses =
-    periodicidade === 'mensal'
-      ? 1
-      : periodicidade === 'trimestral'
-      ? 3
-      : periodicidade === 'semestral'
-      ? 6
-      : 12;
-  dt.setMonth(dt.getMonth() + meses);
+  const qtdMeses = Math.max(1, Math.min(60, Number(meses) || 3));
+  dt.setMonth(dt.getMonth() + qtdMeses);
   return dt.toISOString().split('T')[0];
+}
+
+function periodicidadeParaMeses(periodicidade: PeriodicidadeContrato): number {
+  if (periodicidade === 'mensal') return 1;
+  if (periodicidade === 'trimestral') return 3;
+  if (periodicidade === 'semestral') return 6;
+  return 12;
+}
+
+function calcularProximaData(dataBaseISO: string, periodicidade: PeriodicidadeContrato): string {
+  return adicionarMesesISO(dataBaseISO, periodicidadeParaMeses(periodicidade));
 }
 
 function formatarDataBR(dataISO: string | null | undefined): string {
@@ -111,6 +115,14 @@ function gerarLinksNavegacao(cliente: Cliente) {
   };
 }
 
+function ehServicoDeLimpezaOuManutencao(tipoServico: string | null | undefined): boolean {
+  const normalizado = (tipoServico || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  return normalizado.includes('limpeza') || normalizado.includes('manutenc');
+}
+
 function MarcaEmpresa({
   empresa,
   config,
@@ -135,9 +147,7 @@ function MarcaEmpresa({
           style={{ width: size, height: size }}
           className="rounded-xl border border-slate-200/80 bg-white object-contain p-1 dark:border-slate-700"
         />
-        {subtitle && (
-          <span className="text-xs font-semibold opacity-75">{subtitle}</span>
-        )}
+        {subtitle && <span className="text-xs font-semibold opacity-75">{subtitle}</span>}
       </div>
     );
   }
@@ -181,6 +191,11 @@ export default function MobileFieldApp() {
   const [logsWhatsApp, setLogsWhatsApp] = useState<LogWhatsAppPreventiva[]>([]);
   const [disparandoWhatsAppId, setDisparandoWhatsAppId] = useState<string | null>(null);
 
+  const [intervaloPorPreventiva, setIntervaloPorPreventiva] = useState<Record<string, number>>({});
+  const [dataPrevistaPorPreventiva, setDataPrevistaPorPreventiva] = useState<Record<string, string>>(
+    {}
+  );
+
   const [dataFiltroAgenda, setDataFiltroAgenda] = useState<string>(hojeISO);
   const [filtroStatusAgenda, setFiltroStatusAgenda] = useState<FiltroStatusAgenda>('todos');
   const [buscaServico, setBuscaServico] = useState<string>('');
@@ -219,6 +234,7 @@ export default function MobileFieldApp() {
     tipo_servico: 'Limpeza' as TipoServicoHVAC,
     descricao: '',
     valor: '250.00',
+    intervalo_meses: '3',
   });
 
   const [modalContrato, setModalContrato] = useState(false);
@@ -464,7 +480,31 @@ export default function MobileFieldApp() {
       setTecnicos(listaUsuarios.filter((u) => u.ativo));
     }
     if (ctrRes.data) setContratos(ctrRes.data as unknown as Contrato[]);
-    if (prvRes.data) setPreventivas(prvRes.data as unknown as ManutencaoPreventiva[]);
+    if (prvRes.data) {
+      const listaPrv = prvRes.data as unknown as ManutencaoPreventiva[];
+      setPreventivas(listaPrv);
+      setIntervaloPorPreventiva((prev) => {
+        const proximo = { ...prev };
+        listaPrv.forEach((p) => {
+          if (!proximo[p.id]) {
+            const mesesContrato = p.contratos?.periodicidade
+              ? periodicidadeParaMeses(p.contratos.periodicidade)
+              : 3;
+            proximo[p.id] = Number((p as any).intervalo_meses || mesesContrato || 3);
+          }
+        });
+        return proximo;
+      });
+      setDataPrevistaPorPreventiva((prev) => {
+        const proximo = { ...prev };
+        listaPrv.forEach((p) => {
+          if (!proximo[p.id]) {
+            proximo[p.id] = p.data_prevista;
+          }
+        });
+        return proximo;
+      });
+    }
     if (logRes.data) setLogsWhatsApp(logRes.data as LogWhatsAppPreventiva[]);
   }
 
@@ -606,6 +646,59 @@ export default function MobileFieldApp() {
     return '250.00';
   }
 
+  async function registrarProximaPreventivaDeServico({
+    empresaId,
+    clienteId,
+    servicoId,
+    dataBaseISO,
+    tipoServico,
+    intervaloMeses,
+  }: {
+    empresaId: string;
+    clienteId: string;
+    servicoId: string;
+    dataBaseISO: string;
+    tipoServico: string;
+    intervaloMeses: number;
+  }): Promise<string | null> {
+    if (!ehServicoDeLimpezaOuManutencao(tipoServico)) return null;
+
+    const meses = Math.max(1, Math.min(60, Number(intervaloMeses) || 3));
+    const proximaData = adicionarMesesISO(dataBaseISO || hojeISO, meses);
+
+    const { data: existente } = await supabase
+      .from('manutencoes_preventivas')
+      .select('id')
+      .eq('empresa_id', empresaId)
+      .eq('cliente_id', clienteId)
+      .eq('data_prevista', proximaData)
+      .eq('status', 'pendente')
+      .maybeSingle();
+
+    if (existente) {
+      return proximaData;
+    }
+
+    const { error } = await supabase.from('manutencoes_preventivas').insert({
+      empresa_id: empresaId,
+      contrato_id: null,
+      servico_origem_id: servicoId,
+      data_prevista: proximaData,
+      data_conclusao: null,
+      intervalo_meses: meses,
+      status: 'pendente',
+      observacoes: `Próxima limpeza/manutenção gerada automaticamente (+${meses} ${
+        meses === 1 ? 'mês' : 'meses'
+      }) a partir do serviço (${tipoServico}).`,
+    });
+
+    if (error) {
+      throw error;
+    }
+
+    return proximaData;
+  }
+
   function abrirModalNovoCliente() {
     setClienteEditandoId(null);
     setFormCliente({
@@ -722,6 +815,7 @@ export default function MobileFieldApp() {
       tipo_servico: tipoInicial,
       descricao: '',
       valor: obterValorPadraoTipo(tipoInicial),
+      intervalo_meses: '3',
     });
     setModalServico(true);
   }
@@ -736,6 +830,7 @@ export default function MobileFieldApp() {
       tipo_servico: servico.tipo_servico,
       descricao: servico.descricao || '',
       valor: Number(servico.valor || 0).toFixed(2),
+      intervalo_meses: String((servico as any).intervalo_meses || 3),
     });
     setModalServico(true);
   }
@@ -747,6 +842,11 @@ export default function MobileFieldApp() {
 
     try {
       const valorNumerico = parseFloat(String(formServico.valor).replace(',', '.')) || 0;
+      const mesesIntervalo = Math.max(
+        1,
+        Math.min(60, parseInt(formServico.intervalo_meses, 10) || 3)
+      );
+
       const payload = {
         empresa_id: empresa.id,
         cliente_id: formServico.cliente_id,
@@ -758,6 +858,8 @@ export default function MobileFieldApp() {
         valor: valorNumerico,
       };
 
+      let servicoSalvoId = servicoEditandoId;
+
       if (servicoEditandoId) {
         const { error } = await supabase
           .from('servicos')
@@ -765,19 +867,49 @@ export default function MobileFieldApp() {
           .eq('id', servicoEditandoId)
           .eq('empresa_id', empresa.id);
         if (error) throw error;
-        mostrarFeedback('ok', 'Serviço atualizado com sucesso.');
       } else {
-        const { error } = await supabase.from('servicos').insert({
-          ...payload,
-          feito: false,
-          concluido_em: null,
+        const { data: criado, error } = await supabase
+          .from('servicos')
+          .insert({
+            ...payload,
+            feito: false,
+            concluido_em: null,
+          })
+          .select('id')
+          .single();
+        if (error || !criado) throw error || new Error('Falha ao criar serviço.');
+        servicoSalvoId = criado.id;
+      }
+
+      let proximaDataLimpeza: string | null = null;
+      if (servicoSalvoId) {
+        proximaDataLimpeza = await registrarProximaPreventivaDeServico({
+          empresaId: empresa.id,
+          clienteId: formServico.cliente_id,
+          servicoId: servicoSalvoId,
+          dataBaseISO: formServico.data_agendamento,
+          tipoServico: formServico.tipo_servico,
+          intervaloMeses: mesesIntervalo,
         });
-        if (error) throw error;
-        mostrarFeedback('ok', 'Serviço agendado com sucesso.');
       }
 
       setModalServico(false);
       setServicoEditandoId(null);
+
+      if (proximaDataLimpeza) {
+        mostrarFeedback(
+          'ok',
+          `Serviço salvo! Próxima limpeza em ${mesesIntervalo} ${
+            mesesIntervalo === 1 ? 'mês' : 'meses'
+          } (${formatarDataBR(proximaDataLimpeza)}).`
+        );
+      } else {
+        mostrarFeedback(
+          'ok',
+          servicoEditandoId ? 'Serviço atualizado com sucesso.' : 'Serviço agendado com sucesso.'
+        );
+      }
+
       await carregarDadosOperacionais(empresa.id);
     } catch (err: any) {
       mostrarFeedback('erro', err?.message || 'Erro ao salvar serviço.');
@@ -789,6 +921,7 @@ export default function MobileFieldApp() {
   async function alternarStatusServico(servico: Servico) {
     if (!empresa?.id) return;
     const novoEstado = !servico.feito;
+
     const { error } = await supabase
       .from('servicos')
       .update({
@@ -801,6 +934,33 @@ export default function MobileFieldApp() {
     if (error) {
       mostrarFeedback('erro', 'Não foi possível alterar o status do serviço.');
       return;
+    }
+
+    if (novoEstado && ehServicoDeLimpezaOuManutencao(servico.tipo_servico)) {
+      try {
+        const mesesIntervalo = Math.max(
+          1,
+          Math.min(60, Number((servico as any).intervalo_meses || formServico.intervalo_meses || 3))
+        );
+        const proximaData = await registrarProximaPreventivaDeServico({
+          empresaId: empresa.id,
+          clienteId: servico.cliente_id,
+          servicoId: servico.id,
+          dataBaseISO: hojeISO,
+          tipoServico: servico.tipo_servico,
+          intervaloMeses: mesesIntervalo,
+        });
+        if (proximaData) {
+          mostrarFeedback(
+            'ok',
+            `Serviço concluído! Próxima limpeza em ${mesesIntervalo} ${
+              mesesIntervalo === 1 ? 'mês' : 'meses'
+            } (${formatarDataBR(proximaData)}).`
+          );
+        }
+      } catch (err: any) {
+        mostrarFeedback('erro', err?.message || 'Erro ao gerar próxima limpeza preventiva.');
+      }
     }
 
     await carregarDadosOperacionais(empresa.id);
@@ -872,12 +1032,15 @@ export default function MobileFieldApp() {
         throw erroContrato || new Error('Falha ao criar contrato.');
       }
 
+      const mesesCiclo = periodicidadeParaMeses(contratoCriado.periodicidade);
+
       const { error: erroPreventiva } = await supabase.from('manutencoes_preventivas').insert({
         empresa_id: empresa.id,
         contrato_id: contratoCriado.id,
         cliente_id: contratoCriado.cliente_id,
         data_prevista: contratoCriado.proxima_execucao,
         data_conclusao: null,
+        intervalo_meses: mesesCiclo,
         status: 'pendente',
         observacoes: `Ciclo ${contratoCriado.periodicidade} gerado automaticamente pelo contrato.`,
       });
@@ -922,55 +1085,103 @@ export default function MobileFieldApp() {
     }
   }
 
+  async function atualizarConfiguracaoPreventiva(
+    item: ManutencaoPreventiva,
+    novoIntervaloMeses: number,
+    novaDataPrevista: string
+  ) {
+    if (!empresa?.id) return;
+    const meses = Math.max(1, Math.min(60, Number(novoIntervaloMeses) || 3));
+    const dataLimpa = novaDataPrevista || item.data_prevista;
+
+    setIntervaloPorPreventiva((prev) => ({ ...prev, [item.id]: meses }));
+    setDataPrevistaPorPreventiva((prev) => ({ ...prev, [item.id]: dataLimpa }));
+
+    const { error } = await supabase
+      .from('manutencoes_preventivas')
+      .update({
+        intervalo_meses: meses,
+        data_prevista: dataLimpa,
+      })
+      .eq('id', item.id)
+      .eq('empresa_id', empresa.id);
+
+    if (error) {
+      mostrarFeedback('erro', error.message || 'Erro ao atualizar prazo da preventiva.');
+      return;
+    }
+
+    mostrarFeedback(
+      'ok',
+      `Prazo atualizado: próxima em ${formatarDataBR(dataLimpa)} (intervalo de ${meses} ${
+        meses === 1 ? 'mês' : 'meses'
+      }).`
+    );
+    await carregarDadosOperacionais(empresa.id);
+  }
+
   async function concluirPreventivaEAgendarProxima(item: ManutencaoPreventiva) {
     if (!empresa?.id) return;
     setSalvando(true);
 
     try {
-      const periodicidade: PeriodicidadeContrato =
-        item.contratos?.periodicidade ||
-        contratos.find((c) => c.id === item.contrato_id)?.periodicidade ||
-        'trimestral';
+      const mesesContrato = item.contratos?.periodicidade
+        ? periodicidadeParaMeses(item.contratos.periodicidade)
+        : 3;
+      const mesesEscolhidos = Math.max(
+        1,
+        Math.min(
+          60,
+          Number(intervaloPorPreventiva[item.id] ?? (item as any).intervalo_meses ?? mesesContrato) ||
+            3
+        )
+      );
 
-      const proximaData = calcularProximaData(hojeISO, periodicidade);
+      const proximaData = adicionarMesesISO(hojeISO, mesesEscolhidos);
 
       const { error: erroUpdate } = await supabase
         .from('manutencoes_preventivas')
         .update({
           status: 'realizada',
           data_conclusao: hojeISO,
+          intervalo_meses: mesesEscolhidos,
         })
         .eq('id', item.id)
         .eq('empresa_id', empresa.id);
 
       if (erroUpdate) throw erroUpdate;
 
-      await supabase
-        .from('contratos')
-        .update({
-          proxima_execucao: proximaData,
-          atualizado_em: new Date().toISOString(),
-        })
-        .eq('id', item.contrato_id)
-        .eq('empresa_id', empresa.id);
+      if (item.contrato_id) {
+        await supabase
+          .from('contratos')
+          .update({
+            proxima_execucao: proximaData,
+            atualizado_em: new Date().toISOString(),
+          })
+          .eq('id', item.contrato_id)
+          .eq('empresa_id', empresa.id);
+      }
 
       const { error: erroInsert } = await supabase.from('manutencoes_preventivas').insert({
         empresa_id: empresa.id,
-        contrato_id: item.contrato_id,
+        contrato_id: item.contrato_id || null,
         cliente_id: item.cliente_id,
         data_prevista: proximaData,
         data_conclusao: null,
+        intervalo_meses: mesesEscolhidos,
         status: 'pendente',
-        observacoes: `Próximo ciclo (${periodicidade}) agendado após conclusão em ${formatarDataBR(
-          hojeISO
-        )}.`,
+        observacoes: `Próxima manutenção agendada para daqui a ${mesesEscolhidos} ${
+          mesesEscolhidos === 1 ? 'mês' : 'meses'
+        } após conclusão em ${formatarDataBR(hojeISO)}.`,
       });
 
       if (erroInsert) throw erroInsert;
 
       mostrarFeedback(
         'ok',
-        `Manutenção concluída! Próxima data calculada: ${formatarDataBR(proximaData)}.`
+        `Concluída! Próxima em ${mesesEscolhidos} ${
+          mesesEscolhidos === 1 ? 'mês' : 'meses'
+        } (${formatarDataBR(proximaData)}).`
       );
       await carregarDadosOperacionais(empresa.id);
     } catch (err: any) {
@@ -985,6 +1196,7 @@ export default function MobileFieldApp() {
     setDisparandoWhatsAppId(item.id);
 
     try {
+      const dataAlvo = dataPrevistaPorPreventiva[item.id] || item.data_prevista;
       const { data, error } = await supabase.functions.invoke('disparar-preventivas-whatsapp', {
         body: { manutencao_id: item.id },
       });
@@ -992,11 +1204,12 @@ export default function MobileFieldApp() {
       if (error) {
         const clienteNome = item.clientes?.nome || 'Cliente';
         const telefone = normalizarTelefoneWhatsApp(item.clientes?.telefone_whatsapp);
-        const mensagem = `Olá ${clienteNome}! Aqui é da *${
-          empresa.nome
-        }*. Está chegando a época da sua *manutenção preventiva*, prevista para *${formatarDataBR(
-          item.data_prevista
-        )}*. Podemos confirmar o melhor horário?`;
+        const mensagem =
+          `Olá ${clienteNome}! Aqui é da *${empresa.nome}*. ` +
+          `Está chegando a data da sua *próxima limpeza / manutenção preventiva*, prevista para *${formatarDataBR(
+            dataAlvo
+          )}*. ` +
+          `Vamos marcar para fazer a limpeza? Qual melhor dia e horário para você?`;
 
         await supabase.from('logs_whatsapp_preventiva').upsert(
           {
@@ -1004,7 +1217,7 @@ export default function MobileFieldApp() {
             manutencao_id: item.id,
             cliente_id: item.cliente_id,
             telefone_destino: telefone || 'sem_numero',
-            ciclo_referencia: item.data_prevista,
+            ciclo_referencia: dataAlvo,
             mensagem,
             status_envio: telefone ? 'enviado' : 'falhou',
             provider_message_id: telefone ? `local_${Date.now()}` : null,
@@ -1720,7 +1933,8 @@ export default function MobileFieldApp() {
                 <ShieldCheck className="mx-auto mb-2 h-8 w-8 text-emerald-500 opacity-75" />
                 <p className="text-sm font-semibold">Nenhuma manutenção preventiva pendente</p>
                 <p className="mt-1 text-xs opacity-65">
-                  Ao concluir uma preventiva, o próximo ciclo é agendado automaticamente.
+                  Serviços de limpeza ou manutenção e contratos geram automaticamente a próxima data
+                  aqui.
                 </p>
               </div>
             ) : (
@@ -1730,6 +1944,14 @@ export default function MobileFieldApp() {
                   const ehHoje = item.data_prevista === hojeISO;
                   const ultimoLog = obterUltimoLogPreventiva(item.id);
                   const periodicidade = item.contratos?.periodicidade || 'trimestral';
+                  const mesesAtual =
+                    intervaloPorPreventiva[item.id] ??
+                    (item as any).intervalo_meses ??
+                    periodicidadeParaMeses(periodicidade);
+                  const dataPrevistaAtual = dataPrevistaPorPreventiva[item.id] || item.data_prevista;
+                  const origemTexto = item.contrato_id
+                    ? `Contrato (${periodicidade})`
+                    : `Serviço avulso (${mesesAtual} ${mesesAtual === 1 ? 'mês' : 'meses'})`;
 
                   return (
                     <div
@@ -1753,10 +1975,10 @@ export default function MobileFieldApp() {
                                 ? 'Atrasada'
                                 : ehHoje
                                 ? 'Vence Hoje'
-                                : `Prevista ${formatarDataBR(item.data_prevista)}`}
+                                : `Próxima limpeza: ${formatarDataBR(dataPrevistaAtual)}`}
                             </span>
                             <span className="rounded-full bg-slate-500/15 px-2.5 py-0.5 text-xs font-semibold capitalize">
-                              {periodicidade}
+                              {origemTexto}
                             </span>
                           </div>
 
@@ -1764,9 +1986,50 @@ export default function MobileFieldApp() {
                             {item.clientes?.nome || 'Cliente'}
                           </h3>
                           <p className="text-xs opacity-75">
-                            Data prevista: <strong>{formatarDataBR(item.data_prevista)}</strong> •
-                            WhatsApp: {item.clientes?.telefone_whatsapp || 'Sem número'}
+                            Data da próxima limpeza:{' '}
+                            <strong>{formatarDataBR(dataPrevistaAtual)}</strong> • WhatsApp:{' '}
+                            {item.clientes?.telefone_whatsapp || 'Sem número'}
                           </p>
+                        </div>
+                      </div>
+
+                      <div className="mt-3 grid grid-cols-1 gap-2.5 rounded-xl bg-slate-100/80 p-3 text-xs sm:grid-cols-2 dark:bg-slate-800/70">
+                        <div className="min-w-0">
+                          <label className="mb-1 block font-semibold opacity-80">
+                            Tempo para próxima (meses)
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <select
+                              value={mesesAtual}
+                              onChange={(e) => {
+                                const novosMeses = Number(e.target.value);
+                                const recalculada = adicionarMesesISO(hojeISO, novosMeses);
+                                atualizarConfiguracaoPreventiva(item, novosMeses, recalculada);
+                              }}
+                              className={classeInput}
+                            >
+                              <option value={1}>1 mês</option>
+                              <option value={2}>2 meses</option>
+                              <option value={3}>3 meses</option>
+                              <option value={4}>4 meses</option>
+                              <option value={6}>6 meses</option>
+                              <option value={12}>12 meses</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="min-w-0">
+                          <label className="mb-1 block font-semibold opacity-80">
+                            Data da próxima limpeza
+                          </label>
+                          <input
+                            type="date"
+                            value={dataPrevistaAtual}
+                            onChange={(e) =>
+                              atualizarConfiguracaoPreventiva(item, mesesAtual, e.target.value)
+                            }
+                            className={classeInput}
+                          />
                         </div>
                       </div>
 
@@ -1800,7 +2063,8 @@ export default function MobileFieldApp() {
                           className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
                         >
                           <Check className="h-4 w-4" />
-                          Marcar como Realizada
+                          Marcar como Realizada (+{mesesAtual}{' '}
+                          {mesesAtual === 1 ? 'mês' : 'meses'})
                         </button>
 
                         <button
@@ -1989,9 +2253,7 @@ export default function MobileFieldApp() {
           temaEscuro ? 'border-slate-800 bg-slate-950/95' : 'border-slate-200 bg-white/95'
         }`}
       >
-        <div
-          className={`mx-auto grid max-w-5xl ${ehGestor ? 'grid-cols-6' : 'grid-cols-5'}`}
-        >
+        <div className={`mx-auto grid max-w-5xl ${ehGestor ? 'grid-cols-6' : 'grid-cols-5'}`}>
           <button
             type="button"
             onClick={() => setAba('agenda')}
@@ -2415,6 +2677,41 @@ export default function MobileFieldApp() {
                   />
                 </div>
               </div>
+
+              {ehServicoDeLimpezaOuManutencao(formServico.tipo_servico) && (
+                <div className="grid grid-cols-1 gap-3 rounded-xl bg-slate-100/80 p-3 sm:grid-cols-2 dark:bg-slate-800/70">
+                  <div className="min-w-0">
+                    <label className="mb-1 block text-xs font-semibold">
+                      Tempo após manutenção para próxima (meses)
+                    </label>
+                    <select
+                      value={formServico.intervalo_meses}
+                      onChange={(e) =>
+                        setFormServico({ ...formServico, intervalo_meses: e.target.value })
+                      }
+                      className={classeInput}
+                    >
+                      <option value="1">1 mês</option>
+                      <option value="2">2 meses</option>
+                      <option value="3">3 meses</option>
+                      <option value="4">4 meses</option>
+                      <option value="6">6 meses</option>
+                      <option value="12">12 meses</option>
+                    </select>
+                  </div>
+                  <div className="flex min-w-0 flex-col justify-center text-xs">
+                    <span className="opacity-70">Próxima limpeza prevista:</span>
+                    <strong style={{ color: corPrimaria }} className="mt-0.5 text-sm">
+                      {formatarDataBR(
+                        adicionarMesesISO(
+                          formServico.data_agendamento,
+                          Number(formServico.intervalo_meses) || 3
+                        )
+                      )}
+                    </strong>
+                  </div>
+                </div>
+              )}
 
               <div>
                 <label className="mb-1 block text-xs font-semibold">Descrição / Observação</label>

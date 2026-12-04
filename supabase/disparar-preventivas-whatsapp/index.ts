@@ -2,8 +2,13 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-const WHATSAPP_API_URL = Deno.env.get('WHATSAPP_API_URL') || '';
+const WHATSAPP_API_URL = Deno.env.get('WHATSAPP_API_URL') || ''; // Ex.: https://graph.facebook.com/v21.0/SEU_PHONE_ID/messages
 const WHATSAPP_TOKEN = Deno.env.get('WHATSAPP_TOKEN') || '';
+
+const corsHeaders = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+};
 
 function normalizarTelefoneBR(telefone: string): string {
   const digitos = (telefone || '').replace(/\D/g, '');
@@ -17,7 +22,17 @@ function somarDiasISO(dataISO: string, dias: number): string {
   return dt.toISOString().split('T')[0];
 }
 
+function formatarDataBR(dataISO: string): string {
+  if (!dataISO) return '';
+  const partes = dataISO.split('-');
+  return partes.length === 3 ? `${partes[2]}/${partes[1]}/${partes[0]}` : dataISO;
+}
+
 Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') {
+    return new Response('ok', { headers: corsHeaders });
+  }
+
   try {
     const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
     const hojeISO = new Date().toISOString().split('T')[0];
@@ -37,6 +52,7 @@ Deno.serve(async (req) => {
         contrato_id,
         cliente_id,
         data_prevista,
+        intervalo_meses,
         status,
         empresas ( nome ),
         clientes ( nome, telefone_whatsapp ),
@@ -60,7 +76,10 @@ Deno.serve(async (req) => {
       const cliente = (item as any).clientes;
       const empresa = (item as any).empresas;
 
-      if (!manutencaoIdFiltro && contrato?.status !== 'ativo') continue;
+      // Se houver contrato vinculado em rotina automática, só dispara se estiver ativo
+      if (!manutencaoIdFiltro && contrato && contrato.status !== 'ativo') {
+        continue;
+      }
 
       const antecedencia = Number(contrato?.dias_antecedencia_alerta ?? 3);
       const dataDisparoIdeal = somarDiasISO(item.data_prevista, -antecedencia);
@@ -95,13 +114,13 @@ Deno.serve(async (req) => {
         continue;
       }
 
-      const dataFormatada = item.data_prevista.split('-').reverse().join('/');
+      const dataFormatada = formatarDataBR(item.data_prevista);
       const mensagem =
         `Olá ${cliente.nome}! Aqui é da *${empresa?.nome || 'ClimaControl'}*. ` +
-        `Está chegando a época da sua *manutenção preventiva* (${contrato?.periodicidade || 'periódica'}), ` +
-        `prevista para *${dataFormatada}*. Podemos confirmar o melhor horário para atendimento?`;
+        `Está chegando a data da sua *próxima limpeza / manutenção preventiva*, prevista para *${dataFormatada}*. ` +
+        `Vamos marcar para fazer a limpeza? Qual melhor dia e horário para você?`;
 
-      const { data: logRow } = await supabase
+      const { data: logRow, error: erroLog } = await supabase
         .from('logs_whatsapp_preventiva')
         .upsert(
           {
@@ -118,6 +137,15 @@ Deno.serve(async (req) => {
         )
         .select('id')
         .single();
+
+      if (erroLog || !logRow) {
+        resultados.push({
+          manutencao_id: item.id,
+          status: 'falhou',
+          detalhe: erroLog?.message || 'Falha ao gravar log inicial',
+        });
+        continue;
+      }
 
       try {
         let providerId = `simulado_${Date.now()}`;
@@ -152,7 +180,7 @@ Deno.serve(async (req) => {
             enviado_em: new Date().toISOString(),
             erro_detalhe: null,
           })
-          .eq('id', logRow!.id);
+          .eq('id', logRow.id);
 
         resultados.push({ manutencao_id: item.id, status: 'enviado', detalhe: providerId });
       } catch (err: any) {
@@ -162,7 +190,7 @@ Deno.serve(async (req) => {
             status_envio: 'falhou',
             erro_detalhe: err?.message || 'Erro desconhecido no gateway WhatsApp',
           })
-          .eq('id', logRow!.id);
+          .eq('id', logRow.id);
 
         resultados.push({
           manutencao_id: item.id,
@@ -172,13 +200,19 @@ Deno.serve(async (req) => {
       }
     }
 
-    return new Response(JSON.stringify({ ok: true, processados: resultados.length, resultados }), {
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return new Response(
+      JSON.stringify({ ok: true, processados: resultados.length, resultados }),
+      {
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      }
+    );
   } catch (err: any) {
-    return new Response(JSON.stringify({ ok: false, error: err?.message }), {
-      status: 500,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return new Response(
+      JSON.stringify({ ok: false, error: err?.message || 'Erro interno' }),
+      {
+        status: 500,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      }
+    );
   }
 });
