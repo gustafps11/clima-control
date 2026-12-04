@@ -6,6 +6,7 @@ import {
   DollarSign,
   FileText,
   ShieldCheck,
+  UserPlus,
   MapPin,
   Navigation,
   CheckCircle2,
@@ -27,7 +28,7 @@ import {
   Check,
   X,
 } from 'lucide-react';
-import { supabase } from '../../shared/supabaseClient';
+import { supabase, createEphemeralAuthClient } from '../../shared/supabaseClient';
 import { ClimaControlLogo } from '../../shared/ClimaControlLogo';
 import {
   Usuario,
@@ -41,9 +42,10 @@ import {
   StatusContrato,
   ManutencaoPreventiva,
   LogWhatsAppPreventiva,
+  PerfilUsuario,
 } from '../../shared/types';
 
-type AbaMobile = 'agenda' | 'clientes' | 'contratos' | 'preventiva' | 'financeiro';
+type AbaMobile = 'agenda' | 'clientes' | 'contratos' | 'preventiva' | 'financeiro' | 'equipe';
 type FiltroPeriodo = 'hoje' | 'semana' | 'mes' | 'personalizado';
 type FiltroStatusAgenda = 'todos' | 'pendentes' | 'feitos';
 
@@ -139,6 +141,7 @@ export default function MobileFieldApp() {
   const [clientes, setClientes] = useState<Cliente[]>([]);
   const [servicos, setServicos] = useState<Servico[]>([]);
   const [tecnicos, setTecnicos] = useState<Usuario[]>([]);
+  const [funcionariosEmpresa, setFuncionariosEmpresa] = useState<Usuario[]>([]);
   const [contratos, setContratos] = useState<Contrato[]>([]);
   const [preventivas, setPreventivas] = useState<ManutencaoPreventiva[]>([]);
   const [logsWhatsApp, setLogsWhatsApp] = useState<LogWhatsAppPreventiva[]>([]);
@@ -197,6 +200,23 @@ export default function MobileFieldApp() {
     observacoes: '',
   });
   const [contratoParaExcluir, setContratoParaExcluir] = useState<Contrato | null>(null);
+
+  const [modalFuncionario, setModalFuncionario] = useState(false);
+  const [formFuncionario, setFormFuncionario] = useState({
+    nome: '',
+    email: '',
+    senha: '',
+    telefone: '',
+    perfil: 'tecnico' as Extract<PerfilUsuario, 'gestor' | 'tecnico'>,
+  });
+
+  const ehGestor = usuario?.perfil === 'gestor';
+
+  useEffect(() => {
+    if (!ehGestor && aba === 'equipe') {
+      setAba('agenda');
+    }
+  }, [ehGestor, aba]);
 
   useEffect(() => {
     try {
@@ -257,6 +277,18 @@ export default function MobileFieldApp() {
           event: '*',
           schema: 'public',
           table: 'logs_whatsapp_preventiva',
+          filter: `empresa_id=eq.${empresa.id}`,
+        },
+        () => {
+          carregarDadosOperacionais(empresa.id);
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'usuarios',
           filter: `empresa_id=eq.${empresa.id}`,
         },
         () => {
@@ -333,7 +365,7 @@ export default function MobileFieldApp() {
   }
 
   async function carregarDadosOperacionais(empresaId: string) {
-    const [cliRes, srvRes, tecRes, ctrRes, prvRes, logRes] = await Promise.all([
+    const [cliRes, srvRes, usrRes, ctrRes, prvRes, logRes] = await Promise.all([
       supabase
         .from('clientes')
         .select('*')
@@ -349,7 +381,7 @@ export default function MobileFieldApp() {
         .from('usuarios')
         .select('id, nome, email, perfil, telefone, ativo, empresa_id, criado_em')
         .eq('empresa_id', empresaId)
-        .eq('ativo', true),
+        .order('nome', { ascending: true }),
       supabase
         .from('contratos')
         .select('*, clientes(*)')
@@ -357,7 +389,9 @@ export default function MobileFieldApp() {
         .order('proxima_execucao', { ascending: true }),
       supabase
         .from('manutencoes_preventivas')
-        .select('*, clientes(*), contratos(id, periodicidade, status, valor_recorrente, dias_antecedencia_alerta)')
+        .select(
+          '*, clientes(*), contratos(id, periodicidade, status, valor_recorrente, dias_antecedencia_alerta)'
+        )
         .eq('empresa_id', empresaId)
         .order('data_prevista', { ascending: true }),
       supabase
@@ -370,7 +404,11 @@ export default function MobileFieldApp() {
 
     if (cliRes.data) setClientes(cliRes.data as Cliente[]);
     if (srvRes.data) setServicos(srvRes.data as unknown as Servico[]);
-    if (tecRes.data) setTecnicos(tecRes.data as Usuario[]);
+    if (usrRes.data) {
+      const listaUsuarios = usrRes.data as Usuario[];
+      setFuncionariosEmpresa(listaUsuarios);
+      setTecnicos(listaUsuarios.filter((u) => u.ativo));
+    }
     if (ctrRes.data) setContratos(ctrRes.data as unknown as Contrato[]);
     if (prvRes.data) setPreventivas(prvRes.data as unknown as ManutencaoPreventiva[]);
     if (logRes.data) setLogsWhatsApp(logRes.data as LogWhatsAppPreventiva[]);
@@ -408,6 +446,84 @@ export default function MobileFieldApp() {
     setUsuario(null);
     setEmpresa(null);
     setConfig(null);
+  }
+
+  function abrirModalNovoFuncionario() {
+    setFormFuncionario({
+      nome: '',
+      email: '',
+      senha: '',
+      telefone: '',
+      perfil: 'tecnico',
+    });
+    setModalFuncionario(true);
+  }
+
+  async function criarFuncionarioEmpresa(e: React.FormEvent) {
+    e.preventDefault();
+    if (!empresa?.id || !ehGestor) return;
+    setSalvando(true);
+
+    try {
+      const emailLimpo = formFuncionario.email.trim();
+      const ephemeral = createEphemeralAuthClient();
+      const { data: signUpData, error: signUpError } = await ephemeral.auth.signUp({
+        email: emailLimpo,
+        password: formFuncionario.senha,
+        options: { data: { nome: formFuncionario.nome.trim() } },
+      });
+
+      if (signUpError || !signUpData.user) {
+        throw new Error(signUpError?.message || 'Não foi possível criar o acesso do funcionário.');
+      }
+
+      const { error: insertError } = await supabase.from('usuarios').insert({
+        id: signUpData.user.id,
+        empresa_id: empresa.id,
+        nome: formFuncionario.nome.trim(),
+        email: emailLimpo,
+        perfil: formFuncionario.perfil,
+        telefone: formFuncionario.telefone.trim() || null,
+        ativo: true,
+      });
+
+      if (insertError) {
+        throw new Error(insertError.message);
+      }
+
+      setModalFuncionario(false);
+      mostrarFeedback('ok', `Funcionário "${formFuncionario.nome.trim()}" cadastrado com sucesso.`);
+      await carregarDadosOperacionais(empresa.id);
+    } catch (err: any) {
+      mostrarFeedback('erro', err?.message || 'Erro ao cadastrar funcionário.');
+    } finally {
+      setSalvando(false);
+    }
+  }
+
+  async function alternarStatusFuncionario(func: Usuario) {
+    if (!empresa?.id || !ehGestor) return;
+    if (func.id === usuario?.id) {
+      mostrarFeedback('erro', 'Você não pode desativar o próprio usuário logado.');
+      return;
+    }
+
+    const { error } = await supabase
+      .from('usuarios')
+      .update({ ativo: !func.ativo })
+      .eq('id', func.id)
+      .eq('empresa_id', empresa.id);
+
+    if (error) {
+      mostrarFeedback('erro', error.message || 'Erro ao alterar status do funcionário.');
+      return;
+    }
+
+    mostrarFeedback(
+      'ok',
+      `Status de ${func.nome} alterado para ${!func.ativo ? 'Ativo' : 'Inativo'}.`
+    );
+    await carregarDadosOperacionais(empresa.id);
   }
 
   const tiposServicoDisponiveis = useMemo(() => {
@@ -962,7 +1078,7 @@ export default function MobileFieldApp() {
     return (
       <div className={`${classesBase} flex items-center justify-center p-6`}>
         <div className="flex flex-col items-center gap-3 text-center">
-          <ClimaControlLogo size={44} />
+          <ClimaControlLogo size={48} subtitle="ClimaControl" />
           <p className="text-sm font-medium opacity-75">Carregando operação...</p>
         </div>
       </div>
@@ -973,18 +1089,12 @@ export default function MobileFieldApp() {
     return (
       <div className={`${classesBase} flex flex-col justify-center p-4 sm:p-6`}>
         <div className={`mx-auto w-full max-w-md rounded-2xl border p-6 shadow-sm ${classeCard}`}>
-          <div className="mb-6 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <ClimaControlLogo size={40} />
-              <div>
-                <h1 className="text-lg font-bold tracking-tight">ClimaControl</h1>
-                <p className="text-xs opacity-70">Operação & Manutenção HVAC</p>
-              </div>
-            </div>
+          <div className="mb-6 flex items-start justify-between gap-2">
+            <ClimaControlLogo size={48} subtitle="Operação & Manutenção HVAC" />
             <button
               type="button"
               onClick={() => setTemaEscuro((v) => !v)}
-              className="rounded-xl border border-slate-300/60 p-2 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+              className="shrink-0 rounded-xl border border-slate-300/60 p-2 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
               aria-label="Alternar tema"
             >
               {temaEscuro ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
@@ -1055,6 +1165,7 @@ export default function MobileFieldApp() {
     contratos: 'Contratos',
     preventiva: 'Manutenção Preventiva',
     financeiro: 'Financeiro',
+    equipe: 'Equipe & Funcionários',
   };
 
   return (
@@ -1065,11 +1176,16 @@ export default function MobileFieldApp() {
         }`}
       >
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h1 className="truncate text-base font-bold">{titulosAba[aba]}</h1>
-            <p className="truncate text-xs opacity-65">
-              {empresa.nome} • {usuario.nome}
-            </p>
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="shrink-0">
+              <ClimaControlLogo size={36} />
+            </div>
+            <div className="min-w-0">
+              <h1 className="truncate text-base font-bold">{titulosAba[aba]}</h1>
+              <p className="truncate text-xs opacity-65">
+                {empresa.nome} • {usuario.nome} ({usuario.perfil})
+              </p>
+            </div>
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
@@ -1707,6 +1823,68 @@ export default function MobileFieldApp() {
             </div>
           </section>
         )}
+
+        {aba === 'equipe' && ehGestor && (
+          <section className="space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold">Funcionários da Empresa</h2>
+                <p className="text-xs opacity-70">
+                  Cadastre gestores e técnicos vinculados a {empresa.nome}.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={abrirModalNovoFuncionario}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
+              >
+                <UserPlus className="h-4 w-4" />
+                Novo Funcionário
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              {funcionariosEmpresa.map((func) => (
+                <div
+                  key={func.id}
+                  className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 ${classeCard}`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-base font-bold">{func.nome}</h3>
+                      <span className="rounded-full bg-blue-500/10 px-2.5 py-0.5 text-xs font-semibold capitalize text-blue-600 dark:text-blue-400">
+                        {func.perfil}
+                      </span>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                          func.ativo
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-slate-500/15 text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        {func.ativo ? 'Ativo' : 'Inativo'}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs opacity-75">
+                      {func.email}
+                      {func.telefone ? ` • ${func.telefone}` : ''}
+                    </p>
+                  </div>
+
+                  {func.id !== usuario.id && (
+                    <button
+                      type="button"
+                      onClick={() => alternarStatusFuncionario(func)}
+                      className="rounded-xl border border-slate-300/80 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      {func.ativo ? 'Desativar' : 'Ativar'}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
       </main>
 
       <nav
@@ -1714,7 +1892,9 @@ export default function MobileFieldApp() {
           temaEscuro ? 'border-slate-800 bg-slate-950/95' : 'border-slate-200 bg-white/95'
         }`}
       >
-        <div className="mx-auto grid max-w-5xl grid-cols-5">
+        <div
+          className={`mx-auto grid max-w-5xl ${ehGestor ? 'grid-cols-6' : 'grid-cols-5'}`}
+        >
           <button
             type="button"
             onClick={() => setAba('agenda')}
@@ -1774,8 +1954,126 @@ export default function MobileFieldApp() {
             <DollarSign className="mb-0.5 h-4 w-4" />
             Financeiro
           </button>
+
+          {ehGestor && (
+            <button
+              type="button"
+              onClick={() => setAba('equipe')}
+              className={`flex flex-col items-center justify-center py-2.5 text-[11px] font-semibold ${
+                aba === 'equipe' ? 'text-blue-600 dark:text-blue-400' : 'opacity-65'
+              }`}
+            >
+              <UserPlus className="mb-0.5 h-4 w-4" />
+              Equipe
+            </button>
+          )}
         </div>
       </nav>
+
+      {modalFuncionario && ehGestor && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4">
+          <div
+            className={`max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border p-5 ${classeCard}`}
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-base font-bold">Novo Funcionário</h2>
+              <button
+                type="button"
+                onClick={() => setModalFuncionario(false)}
+                className="rounded-lg p-1 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={criarFuncionarioEmpresa} className="space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Nome Completo *</label>
+                <input
+                  type="text"
+                  required
+                  value={formFuncionario.nome}
+                  onChange={(e) => setFormFuncionario({ ...formFuncionario, nome: e.target.value })}
+                  className={classeInput}
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold">E-mail de Acesso *</label>
+                <input
+                  type="email"
+                  required
+                  value={formFuncionario.email}
+                  onChange={(e) => setFormFuncionario({ ...formFuncionario, email: e.target.value })}
+                  className={classeInput}
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Senha Inicial *</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={formFuncionario.senha}
+                  onChange={(e) => setFormFuncionario({ ...formFuncionario, senha: e.target.value })}
+                  placeholder="Mínimo 6 caracteres"
+                  className={classeInput}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="min-w-0">
+                  <label className="mb-1 block text-xs font-semibold">Perfil *</label>
+                  <select
+                    value={formFuncionario.perfil}
+                    onChange={(e) =>
+                      setFormFuncionario({
+                        ...formFuncionario,
+                        perfil: e.target.value as Extract<PerfilUsuario, 'gestor' | 'tecnico'>,
+                      })
+                    }
+                    className={classeInput}
+                  >
+                    <option value="tecnico">Técnico</option>
+                    <option value="gestor">Gestor</option>
+                  </select>
+                </div>
+
+                <div className="min-w-0">
+                  <label className="mb-1 block text-xs font-semibold">Telefone / WhatsApp</label>
+                  <input
+                    type="text"
+                    value={formFuncionario.telefone}
+                    onChange={(e) =>
+                      setFormFuncionario({ ...formFuncionario, telefone: e.target.value })
+                    }
+                    placeholder="(62) 99999-9999"
+                    className={classeInput}
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setModalFuncionario(false)}
+                  className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-semibold dark:border-slate-700"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={salvando}
+                  className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                >
+                  {salvando ? 'Salvando...' : 'Criar Funcionário'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {modalCliente && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4">
