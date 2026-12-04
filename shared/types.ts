@@ -8,10 +8,19 @@ export type TipoServicoHVAC =
   | 'Reparo'
   | string;
 
-export type PeriodicidadeContrato = 'mensal' | 'trimestral' | 'semestral' | 'anual';
+export type PeriodicidadeContrato = 'mensal' | 'bimestral' | 'trimestral' | 'semestral' | 'anual';
+export type PeriodicidadePreventivaServico = 'nenhuma' | 'bimestral' | 'trimestral' | 'semestral' | 'anual';
 export type StatusContrato = 'ativo' | 'vencido' | 'encerrado';
 export type StatusManutencaoPreventiva = 'pendente' | 'realizada' | 'cancelada';
 export type StatusEnvioWhatsApp = 'pendente' | 'enviado' | 'falhou';
+
+export interface AbasTecnicoConfig {
+  agenda: boolean;
+  clientes: boolean;
+  preventiva: boolean;
+  contratos: boolean;
+  financeiro: boolean;
+}
 
 export interface Empresa {
   id: string;
@@ -34,6 +43,7 @@ export interface ConfiguracaoAmbiente {
   cor_primaria_custom: string;
   exibir_logo_topo: boolean;
   subtitulo_app: string;
+  abas_tecnico?: AbasTecnicoConfig;
   precos_servicos_padrao?: Record<string, { ativo: boolean; valor_padrao: number }>;
   atualizado_em: string;
 }
@@ -85,6 +95,7 @@ export interface Servico {
   data_agendamento: string;
   hora_agendamento: string;
   tipo_servico: TipoServicoHVAC;
+  periodicidade_preventiva?: PeriodicidadePreventivaServico;
   descricao: string | null;
   valor: number;
   feito: boolean;
@@ -114,18 +125,20 @@ export interface Contrato {
 export interface ManutencaoPreventiva {
   id: string;
   empresa_id: string;
-  contrato_id: string;
+  contrato_id: string | null;
+  servico_origem_id?: string | null;
   cliente_id: string;
   data_prevista: string;
   data_conclusao: string | null;
   status: StatusManutencaoPreventiva;
+  periodicidade?: PeriodicidadeContrato | null;
   observacoes: string | null;
   criado_em: string;
   clientes?: Cliente;
   contratos?: Pick<
     Contrato,
     'id' | 'periodicidade' | 'status' | 'valor_recorrente' | 'dias_antecedencia_alerta'
-  >;
+  > | null;
 }
 
 export interface LogWhatsAppPreventiva {
@@ -141,4 +154,14 @@ export interface LogWhatsAppPreventiva {
   erro_detalhe: string | null;
   enviado_em: string | null;
   criado_em: string;
+}
+
+export interface LogSincronizacao {
+  id: string;
+  empresa_id: string | null;
+  evento: string;
+  status_http: number;
+  latencia_ms: number;
+  criado_em: string;
+  empresas?: Pick<Empresa, 'nome'> | null;
 }
