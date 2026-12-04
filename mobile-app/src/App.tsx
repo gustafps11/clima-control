@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { RealtimePostgresChangesPayload } from '@supabase/supabase-js';
 import {
   Calendar,
   Users,
   DollarSign,
+  FileText,
+  ShieldCheck,
   MapPin,
   Navigation,
   CheckCircle2,
@@ -13,22 +15,19 @@ import {
   LogOut,
   Wrench,
   Clock,
-  Crosshair,
   TrendingUp,
+  Search,
   Edit3,
   Trash2,
-  Bell,
-  BellRing,
-  Moon,
-  Sun,
   MessageCircle,
-  UserPlus,
-  Save,
-  X,
+  Sun,
+  Moon,
+  Send,
   AlertTriangle,
-  Search,
+  Check,
+  X,
 } from 'lucide-react';
-import { supabase, createEphemeralAuthClient } from '../../shared/supabaseClient';
+import { supabase } from '../../shared/supabaseClient';
 import { ClimaControlLogo } from '../../shared/ClimaControlLogo';
 import {
   Usuario,
@@ -36,46 +35,64 @@ import {
   ConfiguracaoAmbiente,
   Cliente,
   Servico,
+  TipoServicoHVAC,
+  Contrato,
+  PeriodicidadeContrato,
+  StatusContrato,
+  ManutencaoPreventiva,
+  LogWhatsAppPreventiva,
 } from '../../shared/types';
 
-type AbaMobile = 'agenda' | 'clientes' | 'financeiro' | 'valores' | 'equipe';
+type AbaMobile = 'agenda' | 'clientes' | 'contratos' | 'preventiva' | 'financeiro';
 type FiltroPeriodo = 'hoje' | 'semana' | 'mes' | 'personalizado';
 type FiltroStatusAgenda = 'todos' | 'pendentes' | 'feitos';
 
-interface ItemPrecoServico {
-  ativo: boolean;
-  valor_padrao: number;
-}
-
-type MapaPrecosServicos = Record<string, ItemPrecoServico>;
-
-const PRECOS_INICIAIS_DEFAULT: MapaPrecosServicos = {
-  Limpeza: { ativo: true, valor_padrao: 250 },
-  Instalacao: { ativo: true, valor_padrao: 650 },
-  Manutencao: { ativo: true, valor_padrao: 200 },
-  'Recarga de Gas': { ativo: true, valor_padrao: 220 },
-  Reparo: { ativo: true, valor_padrao: 180 },
-};
-
 function formatarMoeda(valor: number): string {
-  return valor.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  return Number(valor || 0).toLocaleString('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+  });
 }
 
-function deslocarDiasISO(dataISO: string, delta: number): string {
+function deslocarDiasISO(dataISO: string, deltaDias: number): string {
   const dt = new Date(`${dataISO}T12:00:00`);
-  dt.setDate(dt.getDate() + delta);
+  dt.setDate(dt.getDate() + deltaDias);
   return dt.toISOString().split('T')[0];
 }
 
-function gerarLinkWhatsApp(telefone: string, mensagem?: string): string {
-  const apenasDigitos = (telefone || '').replace(/\D/g, '');
-  if (!apenasDigitos) return '#';
-  const numeroComDDI =
-    apenasDigitos.startsWith('55') && apenasDigitos.length >= 12
-      ? apenasDigitos
-      : `55${apenasDigitos}`;
-  const textoQuery = mensagem ? `?text=${encodeURIComponent(mensagem)}` : '';
-  return `https://wa.me/${numeroComDDI}${textoQuery}`;
+function calcularProximaData(dataBaseISO: string, periodicidade: PeriodicidadeContrato): string {
+  const base = dataBaseISO || new Date().toISOString().split('T')[0];
+  const dt = new Date(`${base}T12:00:00`);
+  const meses =
+    periodicidade === 'mensal'
+      ? 1
+      : periodicidade === 'trimestral'
+      ? 3
+      : periodicidade === 'semestral'
+      ? 6
+      : 12;
+  dt.setMonth(dt.getMonth() + meses);
+  return dt.toISOString().split('T')[0];
+}
+
+function formatarDataBR(dataISO: string | null | undefined): string {
+  if (!dataISO) return '—';
+  const partes = dataISO.split('-');
+  if (partes.length !== 3) return dataISO;
+  return `${partes[2]}/${partes[1]}/${partes[0]}`;
+}
+
+function normalizarTelefoneWhatsApp(telefone: string | null | undefined): string {
+  const digitos = (telefone || '').replace(/\D/g, '');
+  if (!digitos) return '';
+  return digitos.startsWith('55') && digitos.length >= 12 ? digitos : `55${digitos}`;
+}
+
+function gerarLinkWhatsApp(telefone: string | null | undefined, texto?: string): string {
+  const numero = normalizarTelefoneWhatsApp(telefone);
+  if (!numero) return '';
+  const query = texto ? `?text=${encodeURIComponent(texto)}` : '';
+  return `https://wa.me/${numero}${query}`;
 }
 
 function gerarLinksNavegacao(cliente: Cliente) {
@@ -83,75 +100,34 @@ function gerarLinksNavegacao(cliente: Cliente) {
     `${cliente.rua}, ${cliente.numero} - ${cliente.bairro}, ${cliente.cidade} - ${cliente.estado}`
   );
   const queryCoord =
-    cliente.latitude && cliente.longitude
-      ? `${cliente.latitude},${cliente.longitude}`
-      : enderecoTexto;
+    cliente.latitude && cliente.longitude ? `${cliente.latitude},${cliente.longitude}` : enderecoTexto;
 
   return {
     googleMaps:
-      cliente.link_maps ||
-      `https://www.google.com/maps/search/?api=1&query=${queryCoord}`,
+      cliente.link_maps || `https://www.google.com/maps/search/?api=1&query=${queryCoord}`,
     waze: `https://waze.com/ul?q=${queryCoord}&navigate=yes`,
   };
 }
 
-function calcularMinutosAteServico(dataAgendamento: string, horaAgendamento: string): number | null {
-  if (!dataAgendamento || !horaAgendamento) return null;
-  const horaLimpa = horaAgendamento.slice(0, 5);
-  const alvo = new Date(`${dataAgendamento}T${horaLimpa}:00`);
-  if (Number.isNaN(alvo.getTime())) return null;
-  const diffMs = alvo.getTime() - Date.now();
-  return Math.round(diffMs / 60000);
-}
-
-function FundoFlocosNeve({ corFloco = '#BAE6FD' }: { corFloco?: string }) {
-  const flocos = [
-    { x: '6%', y: '14%', size: 20, opacity: 0.32 },
-    { x: '18%', y: '72%', size: 16, opacity: 0.25 },
-    { x: '34%', y: '22%', size: 24, opacity: 0.22 },
-    { x: '52%', y: '66%', size: 18, opacity: 0.28 },
-    { x: '68%', y: '18%', size: 22, opacity: 0.26 },
-    { x: '84%', y: '58%', size: 18, opacity: 0.3 },
-    { x: '93%', y: '24%', size: 15, opacity: 0.25 },
-  ];
-
-  return (
-    <div
-      className="pointer-events-none absolute inset-0 overflow-hidden select-none"
-      aria-hidden="true"
-    >
-      {flocos.map((f, idx) => (
-        <svg
-          key={idx}
-          style={{
-            left: f.x,
-            top: f.y,
-            width: f.size,
-            height: f.size,
-            opacity: f.opacity,
-            color: corFloco,
-          }}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          className="absolute"
-        >
-          <line x1="12" y1="2" x2="12" y2="22" />
-          <line x1="3.34" y1="7" x2="20.66" y2="17" />
-          <line x1="20.66" y1="7" x2="3.34" y2="17" />
-          <polyline points="9,5 12,8 15,5" />
-          <polyline points="9,19 12,16 15,19" />
-        </svg>
-      ))}
-    </div>
-  );
-}
-
 export default function MobileFieldApp() {
-  // Tema Claro / Noturno
-  const [darkMode, setDarkMode] = useState<boolean>(() => {
+  const hojeISO = new Date().toISOString().split('T')[0];
+
+  const [usuario, setUsuario] = useState<Usuario | null>(null);
+  const [empresa, setEmpresa] = useState<Empresa | null>(null);
+  const [config, setConfig] = useState<ConfiguracaoAmbiente | null>(null);
+
+  const [email, setEmail] = useState('');
+  const [senha, setSenha] = useState('');
+  const [manterConectado, setManterConectado] = useState(true);
+  const [erroAuth, setErroAuth] = useState('');
+  const [carregando, setCarregando] = useState(true);
+  const [salvando, setSalvando] = useState(false);
+  const [feedbackBanner, setFeedbackBanner] = useState<{
+    tipo: 'ok' | 'erro';
+    texto: string;
+  } | null>(null);
+
+  const [temaEscuro, setTemaEscuro] = useState<boolean>(() => {
     try {
       return localStorage.getItem('climacontrol_theme') === 'dark';
     } catch {
@@ -159,58 +135,25 @@ export default function MobileFieldApp() {
     }
   });
 
-  useEffect(() => {
-    try {
-      localStorage.setItem('climacontrol_theme', darkMode ? 'dark' : 'light');
-    } catch {
-      // ignora erro de storage
-    }
-  }, [darkMode]);
-
-  // Autenticação e Contexto
-  const [usuario, setUsuario] = useState<Usuario | null>(null);
-  const [empresa, setEmpresa] = useState<Empresa | null>(null);
-  const [config, setConfig] = useState<ConfiguracaoAmbiente | null>(null);
-
-  const [email, setEmail] = useState('');
-  const [senha, setSenha] = useState('');
-  const [erroAuth, setErroAuth] = useState('');
-  const [carregando, setCarregando] = useState(true);
-
-  // Dados Operacionais
   const [aba, setAba] = useState<AbaMobile>('agenda');
   const [clientes, setClientes] = useState<Cliente[]>([]);
   const [servicos, setServicos] = useState<Servico[]>([]);
   const [tecnicos, setTecnicos] = useState<Usuario[]>([]);
+  const [contratos, setContratos] = useState<Contrato[]>([]);
+  const [preventivas, setPreventivas] = useState<ManutencaoPreventiva[]>([]);
+  const [logsWhatsApp, setLogsWhatsApp] = useState<LogWhatsAppPreventiva[]>([]);
+  const [disparandoWhatsAppId, setDisparandoWhatsAppId] = useState<string | null>(null);
 
-  // Filtros e Busca
-  const hojeISO = new Date().toISOString().split('T')[0];
   const [dataFiltroAgenda, setDataFiltroAgenda] = useState<string>(hojeISO);
   const [filtroStatusAgenda, setFiltroStatusAgenda] = useState<FiltroStatusAgenda>('todos');
   const [buscaServico, setBuscaServico] = useState<string>('');
   const [filtroPeriodo, setFiltroPeriodo] = useState<FiltroPeriodo>('mes');
   const [dataInicioCustom, setDataInicioCustom] = useState<string>(hojeISO);
-  const [dataFimCustom, setDataFimCustom] = useState<string>(hojeISO);
+  const [dataFimCustom, setDataFimCustom] = useState<string>(deslocarDiasISO(hojeISO, 30));
 
-  // Notificações e Alertas de Proximidade
-  const [permissaoNotificacao, setPermissaoNotificacao] = useState<NotificationPermission>(
-    typeof Notification !== 'undefined' ? Notification.permission : 'default'
-  );
-  const [alertasProximidade, setAlertasProximidade] = useState<
-    { id: string; titulo: string; detalhe: string; minutos: number }[]
-  >([]);
-  const idsNotificadosRef = useRef<Set<string>>(new Set());
-
-  // Tabela de Valores / Serviços
-  const [mapaPrecos, setMapaPrecos] = useState<MapaPrecosServicos>(PRECOS_INICIAIS_DEFAULT);
-  const [novoTipoServicoNome, setNovoTipoServicoNome] = useState('');
-  const [novoTipoServicoValor, setNovoTipoServicoValor] = useState('');
-  const [salvandoValores, setSalvandoValores] = useState(false);
-
-  // Modal Novo / Editar Cliente
   const [modalCliente, setModalCliente] = useState(false);
   const [clienteEditandoId, setClienteEditandoId] = useState<string | null>(null);
-  const [novoCliente, setNovoCliente] = useState({
+  const [formCliente, setFormCliente] = useState({
     nome: '',
     telefone_whatsapp: '',
     observacoes: '',
@@ -229,44 +172,44 @@ export default function MobileFieldApp() {
     longitude: null as number | null,
   });
 
-  // Modal Novo / Editar Serviço
   const [modalServico, setModalServico] = useState(false);
   const [servicoEditandoId, setServicoEditandoId] = useState<string | null>(null);
-  const [novoServico, setNovoServico] = useState({
+  const [formServico, setFormServico] = useState({
     cliente_id: '',
     tecnico_id: '',
     data_agendamento: hojeISO,
     hora_agendamento: '09:00',
-    tipo_servico: 'Limpeza',
+    tipo_servico: 'Limpeza' as TipoServicoHVAC,
     descricao: '',
     valor: '250.00',
   });
 
-  // Gestão de Equipe (Gestor)
-  const [novoFunc, setNovoFunc] = useState({
-    nome: '',
-    email: '',
-    senha: '',
-    telefone: '',
-    perfil: 'tecnico' as 'tecnico' | 'gestor',
+  const [modalContrato, setModalContrato] = useState(false);
+  const [formContrato, setFormContrato] = useState({
+    cliente_id: '',
+    periodicidade: 'trimestral' as PeriodicidadeContrato,
+    data_inicio: hojeISO,
+    data_renovacao: calcularProximaData(hojeISO, 'anual'),
+    proxima_execucao: calcularProximaData(hojeISO, 'trimestral'),
+    valor_recorrente: '350.00',
+    dias_antecedencia_alerta: '3',
+    status: 'ativo' as StatusContrato,
+    observacoes: '',
   });
-  const [criandoFunc, setCriandoFunc] = useState(false);
-  const [removendoUsuarioId, setRemovendoUsuarioId] = useState<string | null>(null);
+  const [contratoParaExcluir, setContratoParaExcluir] = useState<Contrato | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('climacontrol_theme', temaEscuro ? 'dark' : 'light');
+    } catch {
+      // Ignora erro de storage em modo restrito
+    }
+  }, [temaEscuro]);
 
   useEffect(() => {
     iniciarSessaoMobile();
   }, []);
 
-  useEffect(() => {
-    const raw = (config as any)?.precos_servicos_padrao as MapaPrecosServicos | undefined;
-    if (raw && typeof raw === 'object' && Object.keys(raw).length > 0) {
-      setMapaPrecos(raw);
-    } else {
-      setMapaPrecos(PRECOS_INICIAIS_DEFAULT);
-    }
-  }, [config]);
-
-  // Realtime HTTPS
   useEffect(() => {
     if (!empresa?.id) return;
 
@@ -289,7 +232,31 @@ export default function MobileFieldApp() {
         {
           event: '*',
           schema: 'public',
-          table: 'usuarios',
+          table: 'contratos',
+          filter: `empresa_id=eq.${empresa.id}`,
+        },
+        () => {
+          carregarDadosOperacionais(empresa.id);
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'manutencoes_preventivas',
+          filter: `empresa_id=eq.${empresa.id}`,
+        },
+        () => {
+          carregarDadosOperacionais(empresa.id);
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'logs_whatsapp_preventiva',
           filter: `empresa_id=eq.${empresa.id}`,
         },
         () => {
@@ -305,7 +272,9 @@ export default function MobileFieldApp() {
           filter: `empresa_id=eq.${empresa.id}`,
         },
         (payload: RealtimePostgresChangesPayload<ConfiguracaoAmbiente>) => {
-          setConfig(payload.new as ConfiguracaoAmbiente);
+          if (payload.new && 'id' in payload.new) {
+            setConfig(payload.new as ConfiguracaoAmbiente);
+          }
         }
       )
       .subscribe();
@@ -315,105 +284,42 @@ export default function MobileFieldApp() {
     };
   }, [empresa?.id]);
 
-  // Monitoramento de Proximidade de Serviços + Disparo de Notificação Nativa
-  useEffect(() => {
-    if (!usuario || !empresa) return;
-
-    function verificarServicosProximos() {
-      const hojeAtual = new Date().toISOString().split('T')[0];
-      const pendentesHoje = servicos.filter((s) => {
-        if (s.feito) return false;
-        if (s.data_agendamento !== hojeAtual) return false;
-        if (usuario?.perfil === 'tecnico' && s.tecnico_id && s.tecnico_id !== usuario.id) {
-          return false;
-        }
-        return true;
-      });
-
-      const proximos: { id: string; titulo: string; detalhe: string; minutos: number }[] = [];
-
-      for (const srv of pendentesHoje) {
-        const mins = calcularMinutosAteServico(srv.data_agendamento, srv.hora_agendamento);
-        if (mins !== null && mins >= -15 && mins <= 90) {
-          const nomeCli = srv.clientes?.nome || 'Cliente';
-          const horaFmt = srv.hora_agendamento.slice(0, 5);
-          const titulo =
-            mins <= 0
-              ? `Serviço em horário: ${srv.tipo_servico} (${horaFmt})`
-              : `Serviço em ${mins} min: ${srv.tipo_servico} (${horaFmt})`;
-          const detalhe = `${nomeCli} • ${srv.clientes?.bairro || 'Endereço cadastrado'}`;
-
-          proximos.push({ id: srv.id, titulo, detalhe, minutos: mins });
-
-          if (
-            typeof Notification !== 'undefined' &&
-            Notification.permission === 'granted' &&
-            !idsNotificadosRef.current.has(srv.id)
-          ) {
-            idsNotificadosRef.current.add(srv.id);
-            try {
-              new Notification(`ClimaControl • ${titulo}`, {
-                body: detalhe,
-                tag: `servico-${srv.id}`,
-              });
-            } catch {
-              // ignora em contextos sem suporte direto
-            }
-          }
-        }
-      }
-
-      setAlertasProximidade(proximos);
-    }
-
-    verificarServicosProximos();
-    const timer = setInterval(verificarServicosProximos, 30000);
-    return () => clearInterval(timer);
-  }, [servicos, usuario, empresa]);
-
-  async function solicitarPermissaoNotificacao() {
-    if (typeof Notification === 'undefined') {
-      alert('Este navegador não suporta notificações nativas.');
-      return;
-    }
-    const res = await Notification.requestPermission();
-    setPermissaoNotificacao(res);
-    if (res === 'granted') {
-      try {
-        new Notification('ClimaControl', {
-          body: 'Alertas de proximidade de serviços ativados neste dispositivo!',
-        });
-      } catch {
-        // ignora
-      }
-    }
+  function mostrarFeedback(tipo: 'ok' | 'erro', texto: string) {
+    setFeedbackBanner({ tipo, texto });
+    setTimeout(() => {
+      setFeedbackBanner((atual) => (atual?.texto === texto ? null : atual));
+    }, 4500);
   }
 
   async function iniciarSessaoMobile() {
     setCarregando(true);
-    const { data } = await supabase.auth.getSession();
-    if (data.session?.user) {
-      await carregarContextoEmpresa(data.session.user.id);
+    try {
+      const { data } = await supabase.auth.getSession();
+      if (data.session?.user) {
+        await carregarContextoEmpresa(data.session.user.id);
+      }
+    } finally {
+      setCarregando(false);
     }
-    setCarregando(false);
   }
 
   async function carregarContextoEmpresa(userId: string) {
-    const { data: usr } = await supabase
+    const { data: usr, error } = await supabase
       .from('usuarios')
       .select('*, empresas(*)')
       .eq('id', userId)
       .single();
 
-    if (!usr || !usr.empresa_id || !usr.ativo || !usr.empresas?.ativo) {
-      await supabase.auth.signOut();
+    if (error || !usr || !usr.empresa_id || !usr.ativo || !usr.empresas?.ativo) {
       setErroAuth('Usuário inativo ou empresa suspensa pelo administrador.');
+      await supabase.auth.signOut();
       setUsuario(null);
+      setEmpresa(null);
       return;
     }
 
-    setUsuario(usr);
-    setEmpresa(usr.empresas);
+    setUsuario(usr as Usuario);
+    setEmpresa(usr.empresas as Empresa);
 
     const { data: cfg } = await supabase
       .from('configuracoes_ambiente')
@@ -421,12 +327,13 @@ export default function MobileFieldApp() {
       .eq('empresa_id', usr.empresa_id)
       .single();
 
-    if (cfg) setConfig(cfg);
+    if (cfg) setConfig(cfg as ConfiguracaoAmbiente);
+
     await carregarDadosOperacionais(usr.empresa_id);
   }
 
   async function carregarDadosOperacionais(empresaId: string) {
-    const [resCli, resSrv, resTec] = await Promise.all([
+    const [cliRes, srvRes, tecRes, ctrRes, prvRes, logRes] = await Promise.all([
       supabase
         .from('clientes')
         .select('*')
@@ -434,20 +341,39 @@ export default function MobileFieldApp() {
         .order('nome', { ascending: true }),
       supabase
         .from('servicos')
-        .select('*, clientes(*), tecnico:usuarios(id, nome)')
+        .select('*, clientes(*), tecnico:usuarios!servicos_tecnico_id_fkey(id, nome)')
         .eq('empresa_id', empresaId)
         .order('data_agendamento', { ascending: true })
         .order('hora_agendamento', { ascending: true }),
       supabase
         .from('usuarios')
+        .select('id, nome, email, perfil, telefone, ativo, empresa_id, criado_em')
+        .eq('empresa_id', empresaId)
+        .eq('ativo', true),
+      supabase
+        .from('contratos')
+        .select('*, clientes(*)')
+        .eq('empresa_id', empresaId)
+        .order('proxima_execucao', { ascending: true }),
+      supabase
+        .from('manutencoes_preventivas')
+        .select('*, clientes(*), contratos(id, periodicidade, status, valor_recorrente, dias_antecedencia_alerta)')
+        .eq('empresa_id', empresaId)
+        .order('data_prevista', { ascending: true }),
+      supabase
+        .from('logs_whatsapp_preventiva')
         .select('*')
         .eq('empresa_id', empresaId)
-        .order('nome', { ascending: true }),
+        .order('criado_em', { ascending: false })
+        .limit(60),
     ]);
 
-    if (resCli.data) setClientes(resCli.data);
-    if (resSrv.data) setServicos(resSrv.data);
-    if (resTec.data) setTecnicos(resTec.data);
+    if (cliRes.data) setClientes(cliRes.data as Cliente[]);
+    if (srvRes.data) setServicos(srvRes.data as unknown as Servico[]);
+    if (tecRes.data) setTecnicos(tecRes.data as Usuario[]);
+    if (ctrRes.data) setContratos(ctrRes.data as unknown as Contrato[]);
+    if (prvRes.data) setPreventivas(prvRes.data as unknown as ManutencaoPreventiva[]);
+    if (logRes.data) setLogsWhatsApp(logRes.data as LogWhatsAppPreventiva[]);
   }
 
   async function handleLoginMobile(e: React.FormEvent) {
@@ -455,19 +381,26 @@ export default function MobileFieldApp() {
     setErroAuth('');
     setCarregando(true);
 
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password: senha,
-    });
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password: senha,
+      });
+      if (error || !data.user) {
+        setErroAuth(error?.message || 'Credenciais inválidas.');
+        return;
+      }
 
-    if (error || !data.user) {
-      setErroAuth('E-mail ou senha inválidos.');
+      if (!manterConectado) {
+        sessionStorage.setItem('climacontrol_ephemeral_session', '1');
+      } else {
+        sessionStorage.removeItem('climacontrol_ephemeral_session');
+      }
+
+      await carregarContextoEmpresa(data.user.id);
+    } finally {
       setCarregando(false);
-      return;
     }
-
-    await carregarContextoEmpresa(data.user.id);
-    setCarregando(false);
   }
 
   async function handleLogout() {
@@ -477,29 +410,35 @@ export default function MobileFieldApp() {
     setConfig(null);
   }
 
-  function capturarGPSAtual() {
-    if (!navigator.geolocation) {
-      alert('Geolocalização não suportada neste dispositivo.');
-      return;
+  const tiposServicoDisponiveis = useMemo(() => {
+    const padrao: TipoServicoHVAC[] = [
+      'Limpeza',
+      'Instalacao',
+      'Manutencao',
+      'Recarga de Gas',
+      'Reparo',
+    ];
+    const mapaConfig = config?.precos_servicos_padrao;
+    if (!mapaConfig) return padrao;
+
+    const ativos = Object.entries(mapaConfig)
+      .filter(([, cfg]) => cfg?.ativo !== false)
+      .map(([nome]) => nome);
+
+    return ativos.length > 0 ? ativos : padrao;
+  }, [config?.precos_servicos_padrao]);
+
+  function obterValorPadraoTipo(tipo: string): string {
+    const cfgTipo = config?.precos_servicos_padrao?.[tipo];
+    if (cfgTipo && typeof cfgTipo.valor_padrao === 'number') {
+      return cfgTipo.valor_padrao.toFixed(2);
     }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setNovoCliente((prev) => ({
-          ...prev,
-          latitude: Number(pos.coords.latitude.toFixed(6)),
-          longitude: Number(pos.coords.longitude.toFixed(6)),
-        }));
-      },
-      () => {
-        alert('Não foi possível obter a localização GPS. Verifique a permissão.');
-      },
-      { enableHighAccuracy: true }
-    );
+    return '250.00';
   }
 
   function abrirModalNovoCliente() {
     setClienteEditandoId(null);
-    setNovoCliente({
+    setFormCliente({
       nome: '',
       telefone_whatsapp: '',
       observacoes: '',
@@ -520,468 +459,541 @@ export default function MobileFieldApp() {
     setModalCliente(true);
   }
 
-  function abrirModalEditarCliente(cli: Cliente) {
-    const primeiroAp = cli.aparelhos_info?.[0];
-    setClienteEditandoId(cli.id);
-    setNovoCliente({
-      nome: cli.nome || '',
-      telefone_whatsapp: cli.telefone_whatsapp || '',
-      observacoes: cli.observacoes || '',
-      marca_aparelho: primeiroAp?.marca || '',
-      modelo_aparelho: primeiroAp?.modelo || '',
-      btus_aparelho: primeiroAp?.btus || '12.000 BTUs',
-      ambiente_aparelho: primeiroAp?.ambiente || 'Sala',
-      cep: cli.cep || '',
-      rua: cli.rua || '',
-      numero: cli.numero || '',
-      complemento_referencia: cli.complemento_referencia || '',
-      bairro: cli.bairro || '',
-      cidade: cli.cidade || 'Goiânia',
-      estado: cli.estado || 'GO',
-      latitude: cli.latitude,
-      longitude: cli.longitude,
+  function abrirModalEditarCliente(cliente: Cliente) {
+    const primeiroAparelho = cliente.aparelhos_info?.[0];
+    setClienteEditandoId(cliente.id);
+    setFormCliente({
+      nome: cliente.nome || '',
+      telefone_whatsapp: cliente.telefone_whatsapp || '',
+      observacoes: cliente.observacoes || '',
+      marca_aparelho: primeiroAparelho?.marca || '',
+      modelo_aparelho: primeiroAparelho?.modelo || '',
+      btus_aparelho: primeiroAparelho?.btus || '12.000 BTUs',
+      ambiente_aparelho: primeiroAparelho?.ambiente || 'Sala',
+      cep: cliente.cep || '',
+      rua: cliente.rua || '',
+      numero: cliente.numero || '',
+      complemento_referencia: cliente.complemento_referencia || '',
+      bairro: cliente.bairro || '',
+      cidade: cliente.cidade || 'Goiânia',
+      estado: cliente.estado || 'GO',
+      latitude: cliente.latitude,
+      longitude: cliente.longitude,
     });
     setModalCliente(true);
   }
 
   async function salvarCliente(e: React.FormEvent) {
     e.preventDefault();
-    if (!empresa) return;
+    if (!empresa?.id) return;
+    setSalvando(true);
 
-    const linkMaps =
-      novoCliente.latitude && novoCliente.longitude
-        ? `https://www.google.com/maps/search/?api=1&query=${novoCliente.latitude},${novoCliente.longitude}`
-        : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-            `${novoCliente.rua}, ${novoCliente.numero} - ${novoCliente.bairro}, ${novoCliente.cidade} - ${novoCliente.estado}`
-          )}`;
+    try {
+      const aparelhos_info = formCliente.marca_aparelho.trim()
+        ? [
+            {
+              marca: formCliente.marca_aparelho.trim(),
+              modelo: formCliente.modelo_aparelho.trim() || undefined,
+              btus: formCliente.btus_aparelho.trim() || '12.000 BTUs',
+              ambiente: formCliente.ambiente_aparelho.trim() || 'Sala',
+            },
+          ]
+        : [];
 
-    const aparelhos = novoCliente.marca_aparelho
-      ? [
-          {
-            marca: novoCliente.marca_aparelho,
-            modelo: novoCliente.modelo_aparelho || undefined,
-            btus: novoCliente.btus_aparelho,
-            ambiente: novoCliente.ambiente_aparelho,
-          },
-        ]
-      : [];
+      const payload = {
+        empresa_id: empresa.id,
+        nome: formCliente.nome.trim(),
+        telefone_whatsapp: formCliente.telefone_whatsapp.trim(),
+        observacoes: formCliente.observacoes.trim() || null,
+        aparelhos_info,
+        cep: formCliente.cep.trim() || null,
+        rua: formCliente.rua.trim(),
+        numero: formCliente.numero.trim(),
+        complemento_referencia: formCliente.complemento_referencia.trim() || null,
+        bairro: formCliente.bairro.trim(),
+        cidade: formCliente.cidade.trim() || 'Goiânia',
+        estado: formCliente.estado.trim() || 'GO',
+        latitude: formCliente.latitude,
+        longitude: formCliente.longitude,
+      };
 
-    const payload = {
-      empresa_id: empresa.id,
-      nome: novoCliente.nome,
-      telefone_whatsapp: novoCliente.telefone_whatsapp,
-      observacoes: novoCliente.observacoes || null,
-      aparelhos_info: aparelhos,
-      cep: novoCliente.cep || null,
-      rua: novoCliente.rua,
-      numero: novoCliente.numero,
-      complemento_referencia: novoCliente.complemento_referencia || null,
-      bairro: novoCliente.bairro,
-      cidade: novoCliente.cidade,
-      estado: novoCliente.estado,
-      latitude: novoCliente.latitude,
-      longitude: novoCliente.longitude,
-      link_maps: linkMaps,
-    };
+      if (clienteEditandoId) {
+        const { error } = await supabase
+          .from('clientes')
+          .update(payload)
+          .eq('id', clienteEditandoId)
+          .eq('empresa_id', empresa.id);
+        if (error) throw error;
+        mostrarFeedback('ok', 'Cliente atualizado com sucesso.');
+      } else {
+        const { error } = await supabase.from('clientes').insert(payload);
+        if (error) throw error;
+        mostrarFeedback('ok', 'Cliente cadastrado com sucesso.');
+      }
 
-    const { error } = clienteEditandoId
-      ? await supabase.from('clientes').update(payload).eq('id', clienteEditandoId)
-      : await supabase.from('clientes').insert(payload);
-
-    if (error) {
-      alert(`Erro ao salvar cliente: ${error.message}`);
-      return;
+      setModalCliente(false);
+      setClienteEditandoId(null);
+      await carregarDadosOperacionais(empresa.id);
+    } catch (err: any) {
+      mostrarFeedback('erro', err?.message || 'Erro ao salvar cliente.');
+    } finally {
+      setSalvando(false);
     }
-
-    setModalCliente(false);
-    setClienteEditandoId(null);
-    await carregarDadosOperacionais(empresa.id);
   }
 
-  const tiposServicosDisponiveis = useMemo(() => {
-    const entradas = Object.entries(mapaPrecos).filter(([, cfg]) => cfg?.ativo !== false);
-    if (entradas.length === 0) {
-      return Object.entries(PRECOS_INICIAIS_DEFAULT);
-    }
-    return entradas;
-  }, [mapaPrecos]);
-
-  function abrirModalNovoServico(clientePreSelecionado?: string) {
-    const [primeiroTipo, primeiroCfg] = tiposServicosDisponiveis[0] || [
-      'Limpeza',
-      { ativo: true, valor_padrao: 250 },
-    ];
+  function abrirModalNovoServico(clientePreSelecionadoId?: string) {
+    const tipoInicial = tiposServicoDisponiveis[0] || 'Limpeza';
     setServicoEditandoId(null);
-    setNovoServico({
-      cliente_id: clientePreSelecionado || clientes[0]?.id || '',
+    setFormServico({
+      cliente_id: clientePreSelecionadoId || clientes[0]?.id || '',
       tecnico_id: usuario?.id || tecnicos[0]?.id || '',
       data_agendamento: dataFiltroAgenda || hojeISO,
       hora_agendamento: '09:00',
-      tipo_servico: primeiroTipo,
+      tipo_servico: tipoInicial,
       descricao: '',
-      valor: Number(primeiroCfg?.valor_padrao ?? 250).toFixed(2),
+      valor: obterValorPadraoTipo(tipoInicial),
     });
     setModalServico(true);
   }
 
-  function abrirModalEditarServico(srv: Servico) {
-    setServicoEditandoId(srv.id);
-    setNovoServico({
-      cliente_id: srv.cliente_id,
-      tecnico_id: srv.tecnico_id || '',
-      data_agendamento: srv.data_agendamento,
-      hora_agendamento: srv.hora_agendamento.slice(0, 5),
-      tipo_servico: srv.tipo_servico,
-      descricao: srv.descricao || '',
-      valor: Number(srv.valor).toFixed(2),
+  function abrirModalEditarServico(servico: Servico) {
+    setServicoEditandoId(servico.id);
+    setFormServico({
+      cliente_id: servico.cliente_id,
+      tecnico_id: servico.tecnico_id || '',
+      data_agendamento: servico.data_agendamento,
+      hora_agendamento: servico.hora_agendamento || '09:00',
+      tipo_servico: servico.tipo_servico,
+      descricao: servico.descricao || '',
+      valor: Number(servico.valor || 0).toFixed(2),
     });
     setModalServico(true);
-  }
-
-  function handleChangeTipoServico(tipo: string) {
-    const precoCfg = mapaPrecos[tipo];
-    setNovoServico((prev) => ({
-      ...prev,
-      tipo_servico: tipo,
-      valor:
-        precoCfg && !servicoEditandoId
-          ? Number(precoCfg.valor_padrao).toFixed(2)
-          : prev.valor,
-    }));
   }
 
   async function salvarServico(e: React.FormEvent) {
     e.preventDefault();
-    if (!empresa || !novoServico.cliente_id) return;
+    if (!empresa?.id || !formServico.cliente_id) return;
+    setSalvando(true);
 
-    const payload = {
-      empresa_id: empresa.id,
-      cliente_id: novoServico.cliente_id,
-      tecnico_id: novoServico.tecnico_id || usuario?.id || null,
-      data_agendamento: novoServico.data_agendamento,
-      hora_agendamento: novoServico.hora_agendamento,
-      tipo_servico: novoServico.tipo_servico,
-      descricao: novoServico.descricao || null,
-      valor: parseFloat(novoServico.valor) || 0,
-    };
+    try {
+      const valorNumerico = parseFloat(String(formServico.valor).replace(',', '.')) || 0;
+      const payload = {
+        empresa_id: empresa.id,
+        cliente_id: formServico.cliente_id,
+        tecnico_id: formServico.tecnico_id || null,
+        data_agendamento: formServico.data_agendamento,
+        hora_agendamento: formServico.hora_agendamento,
+        tipo_servico: formServico.tipo_servico,
+        descricao: formServico.descricao.trim() || null,
+        valor: valorNumerico,
+      };
 
-    const { error } = servicoEditandoId
-      ? await supabase.from('servicos').update(payload).eq('id', servicoEditandoId)
-      : await supabase.from('servicos').insert({ ...payload, feito: false });
+      if (servicoEditandoId) {
+        const { error } = await supabase
+          .from('servicos')
+          .update(payload)
+          .eq('id', servicoEditandoId)
+          .eq('empresa_id', empresa.id);
+        if (error) throw error;
+        mostrarFeedback('ok', 'Serviço atualizado com sucesso.');
+      } else {
+        const { error } = await supabase.from('servicos').insert({
+          ...payload,
+          feito: false,
+          concluido_em: null,
+        });
+        if (error) throw error;
+        mostrarFeedback('ok', 'Serviço agendado com sucesso.');
+      }
 
-    if (error) {
-      alert(`Erro ao salvar serviço: ${error.message}`);
-      return;
+      setModalServico(false);
+      setServicoEditandoId(null);
+      await carregarDadosOperacionais(empresa.id);
+    } catch (err: any) {
+      mostrarFeedback('erro', err?.message || 'Erro ao salvar serviço.');
+    } finally {
+      setSalvando(false);
     }
-
-    setModalServico(false);
-    setServicoEditandoId(null);
-    await carregarDadosOperacionais(empresa.id);
   }
 
-  async function alternarFeitoServico(srv: Servico) {
-    if (!empresa) return;
-    const novoStatus = !srv.feito;
-
-    setServicos((prev) =>
-      prev.map((item) =>
-        item.id === srv.id
-          ? {
-              ...item,
-              feito: novoStatus,
-              concluido_em: novoStatus ? new Date().toISOString() : null,
-            }
-          : item
-      )
-    );
-
+  async function alternarStatusServico(servico: Servico) {
+    if (!empresa?.id) return;
+    const novoEstado = !servico.feito;
     const { error } = await supabase
       .from('servicos')
       .update({
-        feito: novoStatus,
-        concluido_em: novoStatus ? new Date().toISOString() : null,
+        feito: novoEstado,
+        concluido_em: novoEstado ? new Date().toISOString() : null,
       })
-      .eq('id', srv.id);
+      .eq('id', servico.id)
+      .eq('empresa_id', empresa.id);
 
     if (error) {
-      alert(`Erro ao atualizar status: ${error.message}`);
-      await carregarDadosOperacionais(empresa.id);
+      mostrarFeedback('erro', 'Não foi possível alterar o status do serviço.');
+      return;
     }
+
+    await carregarDadosOperacionais(empresa.id);
   }
 
-  async function persistirTabelaValores(novaTabela: MapaPrecosServicos) {
-    if (!empresa) return;
-    setSalvandoValores(true);
+  function abrirModalNovoContrato() {
+    const clientePadrao = clientes[0]?.id || '';
+    const inicioPadrao = hojeISO;
+    const periodicidadePadrao: PeriodicidadeContrato = 'trimestral';
+    setFormContrato({
+      cliente_id: clientePadrao,
+      periodicidade: periodicidadePadrao,
+      data_inicio: inicioPadrao,
+      data_renovacao: calcularProximaData(inicioPadrao, 'anual'),
+      proxima_execucao: calcularProximaData(inicioPadrao, periodicidadePadrao),
+      valor_recorrente: '350.00',
+      dias_antecedencia_alerta: '3',
+      status: 'ativo',
+      observacoes: '',
+    });
+    setModalContrato(true);
+  }
 
-    if (config?.id) {
-      const { error } = await supabase
-        .from('configuracoes_ambiente')
-        .update({
-          precos_servicos_padrao: novaTabela,
-          atualizado_em: new Date().toISOString(),
-        } as any)
-        .eq('id', config.id);
-
-      setSalvandoValores(false);
-      if (error) {
-        alert(`Erro ao salvar valores: ${error.message}`);
-        return;
+  function atualizarCampoContrato(campo: keyof typeof formContrato, valor: string) {
+    setFormContrato((prev) => {
+      const atualizado = { ...prev, [campo]: valor };
+      if (campo === 'data_inicio' || campo === 'periodicidade') {
+        const base = campo === 'data_inicio' ? valor : atualizado.data_inicio;
+        const per = (campo === 'periodicidade'
+          ? valor
+          : atualizado.periodicidade) as PeriodicidadeContrato;
+        atualizado.proxima_execucao = calcularProximaData(base, per);
       }
-      setConfig((prev) =>
-        prev ? ({ ...prev, precos_servicos_padrao: novaTabela } as any) : prev
+      return atualizado;
+    });
+  }
+
+  async function salvarContrato(e: React.FormEvent) {
+    e.preventDefault();
+    if (!empresa?.id || !formContrato.cliente_id) return;
+    setSalvando(true);
+
+    try {
+      const valorRecorrente =
+        parseFloat(String(formContrato.valor_recorrente).replace(',', '.')) || 0;
+      const diasAntecedencia = Math.max(
+        0,
+        parseInt(formContrato.dias_antecedencia_alerta, 10) || 0
       );
-    } else {
-      const { data: criada, error } = await supabase
-        .from('configuracoes_ambiente')
+
+      const { data: contratoCriado, error: erroContrato } = await supabase
+        .from('contratos')
         .insert({
           empresa_id: empresa.id,
-          precos_servicos_padrao: novaTabela,
-        } as any)
+          cliente_id: formContrato.cliente_id,
+          periodicidade: formContrato.periodicidade,
+          data_inicio: formContrato.data_inicio,
+          data_renovacao: formContrato.data_renovacao,
+          proxima_execucao: formContrato.proxima_execucao,
+          valor_recorrente: valorRecorrente,
+          dias_antecedencia_alerta: diasAntecedencia,
+          status: formContrato.status,
+          observacoes: formContrato.observacoes.trim() || null,
+        })
         .select('*')
         .single();
 
-      setSalvandoValores(false);
-      if (error) {
-        alert(`Erro ao salvar valores: ${error.message}`);
-        return;
-      }
-      if (criada) setConfig(criada);
-    }
-  }
-
-  async function handleAdicionarNovoTipoServico(e: React.FormEvent) {
-    e.preventDefault();
-    const nomeLimpo = novoTipoServicoNome.trim();
-    if (!nomeLimpo) return;
-
-    const valorNum = parseFloat(novoTipoServicoValor.replace(',', '.')) || 0;
-    const atualizada: MapaPrecosServicos = {
-      ...mapaPrecos,
-      [nomeLimpo]: {
-        ativo: true,
-        valor_padrao: valorNum,
-      },
-    };
-
-    setMapaPrecos(atualizada);
-    setNovoTipoServicoNome('');
-    setNovoTipoServicoValor('');
-    await persistirTabelaValores(atualizada);
-  }
-
-  async function handleRemoverTipoServico(nomeTipo: string) {
-    if (Object.keys(mapaPrecos).length <= 1) {
-      alert('Mantenha pelo menos um tipo de serviço cadastrado.');
-      return;
-    }
-    const copia = { ...mapaPrecos };
-    delete copia[nomeTipo];
-    setMapaPrecos(copia);
-    await persistirTabelaValores(copia);
-  }
-
-  async function handleCadastrarFuncionario(e: React.FormEvent) {
-    e.preventDefault();
-    if (!empresa || !novoFunc.nome || !novoFunc.email || !novoFunc.senha) return;
-    setCriandoFunc(true);
-
-    try {
-      const ephemeral = createEphemeralAuthClient();
-      const { data: signUpData, error: signUpError } = await ephemeral.auth.signUp({
-        email: novoFunc.email.trim(),
-        password: novoFunc.senha,
-        options: { data: { nome: novoFunc.nome } },
-      });
-
-      if (signUpError || !signUpData.user) {
-        alert(`Erro ao criar acesso: ${signUpError?.message || 'Falha no cadastro'}`);
-        return;
+      if (erroContrato || !contratoCriado) {
+        throw erroContrato || new Error('Falha ao criar contrato.');
       }
 
-      const { error: insertError } = await supabase.from('usuarios').insert({
-        id: signUpData.user.id,
+      const { error: erroPreventiva } = await supabase.from('manutencoes_preventivas').insert({
         empresa_id: empresa.id,
-        nome: novoFunc.nome.trim(),
-        email: novoFunc.email.trim(),
-        perfil: novoFunc.perfil,
-        telefone: novoFunc.telefone.trim() || null,
-        ativo: true,
+        contrato_id: contratoCriado.id,
+        cliente_id: contratoCriado.cliente_id,
+        data_prevista: contratoCriado.proxima_execucao,
+        data_conclusao: null,
+        status: 'pendente',
+        observacoes: `Ciclo ${contratoCriado.periodicidade} gerado automaticamente pelo contrato.`,
       });
 
-      if (insertError) {
-        alert(`Erro ao salvar funcionário na equipe: ${insertError.message}`);
-        return;
-      }
+      if (erroPreventiva) throw erroPreventiva;
 
-      setNovoFunc({ nome: '', email: '', senha: '', telefone: '', perfil: 'tecnico' });
+      setModalContrato(false);
+      mostrarFeedback(
+        'ok',
+        `Contrato salvo! Próxima manutenção prevista para ${formatarDataBR(
+          contratoCriado.proxima_execucao
+        )}.`
+      );
       await carregarDadosOperacionais(empresa.id);
+    } catch (err: any) {
+      mostrarFeedback('erro', err?.message || 'Erro ao salvar contrato.');
     } finally {
-      setCriandoFunc(false);
+      setSalvando(false);
     }
   }
 
-  async function handleExcluirFuncionario(func: Usuario) {
-    if (!empresa || !usuario) return;
-    if (func.id === usuario.id) {
-      alert('Você não pode excluir o próprio usuário logado.');
-      return;
-    }
+  async function confirmarExclusaoContrato() {
+    if (!empresa?.id || !contratoParaExcluir) return;
+    setSalvando(true);
 
-    const confirmou = window.confirm(
-      `Deseja realmente excluir "${func.nome}" da equipe? Esta ação não pode ser desfeita.`
-    );
-    if (!confirmou) return;
-
-    setRemovendoUsuarioId(func.id);
     try {
-      await supabase
-        .from('servicos')
-        .update({ tecnico_id: null })
-        .eq('empresa_id', empresa.id)
-        .eq('tecnico_id', func.id);
-
       const { error } = await supabase
-        .from('usuarios')
+        .from('contratos')
         .delete()
-        .eq('id', func.id)
+        .eq('id', contratoParaExcluir.id)
         .eq('empresa_id', empresa.id);
 
-      if (error) {
-        alert(`Não foi possível excluir o usuário: ${error.message}`);
-        return;
-      }
+      if (error) throw error;
 
-      setTecnicos((prev) => prev.filter((item) => item.id !== func.id));
+      setContratoParaExcluir(null);
+      mostrarFeedback('ok', 'Contrato removido com sucesso.');
+      await carregarDadosOperacionais(empresa.id);
+    } catch (err: any) {
+      mostrarFeedback('erro', err?.message || 'Erro ao excluir contrato.');
     } finally {
-      setRemovendoUsuarioId(null);
+      setSalvando(false);
     }
   }
 
-  // Filtros calculados da Agenda (inclui busca por nome do cliente)
-  const servicosAgendaDia = useMemo(() => {
+  async function concluirPreventivaEAgendarProxima(item: ManutencaoPreventiva) {
+    if (!empresa?.id) return;
+    setSalvando(true);
+
+    try {
+      const periodicidade: PeriodicidadeContrato =
+        item.contratos?.periodicidade ||
+        contratos.find((c) => c.id === item.contrato_id)?.periodicidade ||
+        'trimestral';
+
+      const proximaData = calcularProximaData(hojeISO, periodicidade);
+
+      const { error: erroUpdate } = await supabase
+        .from('manutencoes_preventivas')
+        .update({
+          status: 'realizada',
+          data_conclusao: hojeISO,
+        })
+        .eq('id', item.id)
+        .eq('empresa_id', empresa.id);
+
+      if (erroUpdate) throw erroUpdate;
+
+      await supabase
+        .from('contratos')
+        .update({
+          proxima_execucao: proximaData,
+          atualizado_em: new Date().toISOString(),
+        })
+        .eq('id', item.contrato_id)
+        .eq('empresa_id', empresa.id);
+
+      const { error: erroInsert } = await supabase.from('manutencoes_preventivas').insert({
+        empresa_id: empresa.id,
+        contrato_id: item.contrato_id,
+        cliente_id: item.cliente_id,
+        data_prevista: proximaData,
+        data_conclusao: null,
+        status: 'pendente',
+        observacoes: `Próximo ciclo (${periodicidade}) agendado após conclusão em ${formatarDataBR(
+          hojeISO
+        )}.`,
+      });
+
+      if (erroInsert) throw erroInsert;
+
+      mostrarFeedback(
+        'ok',
+        `Manutenção concluída! Próxima data calculada: ${formatarDataBR(proximaData)}.`
+      );
+      await carregarDadosOperacionais(empresa.id);
+    } catch (err: any) {
+      mostrarFeedback('erro', err?.message || 'Erro ao concluir manutenção preventiva.');
+    } finally {
+      setSalvando(false);
+    }
+  }
+
+  async function dispararWhatsAppPreventiva(item: ManutencaoPreventiva) {
+    if (!empresa?.id) return;
+    setDisparandoWhatsAppId(item.id);
+
+    try {
+      const { data, error } = await supabase.functions.invoke('disparar-preventivas-whatsapp', {
+        body: { manutencao_id: item.id },
+      });
+
+      if (error) {
+        const clienteNome = item.clientes?.nome || 'Cliente';
+        const telefone = normalizarTelefoneWhatsApp(item.clientes?.telefone_whatsapp);
+        const mensagem = `Olá ${clienteNome}! Aqui é da *${
+          empresa.nome
+        }*. Está chegando a época da sua *manutenção preventiva*, prevista para *${formatarDataBR(
+          item.data_prevista
+        )}*. Podemos confirmar o melhor horário?`;
+
+        await supabase.from('logs_whatsapp_preventiva').upsert(
+          {
+            empresa_id: empresa.id,
+            manutencao_id: item.id,
+            cliente_id: item.cliente_id,
+            telefone_destino: telefone || 'sem_numero',
+            ciclo_referencia: item.data_prevista,
+            mensagem,
+            status_envio: telefone ? 'enviado' : 'falhou',
+            provider_message_id: telefone ? `local_${Date.now()}` : null,
+            erro_detalhe: telefone ? null : 'Cliente sem telefone WhatsApp válido',
+            enviado_em: telefone ? new Date().toISOString() : null,
+          },
+          { onConflict: 'manutencao_id,ciclo_referencia' }
+        );
+
+        if (telefone) {
+          window.open(gerarLinkWhatsApp(telefone, mensagem), '_blank', 'noopener,noreferrer');
+          mostrarFeedback('ok', 'Alerta registrado e WhatsApp aberto para envio.');
+        } else {
+          mostrarFeedback('erro', 'Cliente sem telefone WhatsApp cadastrado.');
+        }
+      } else {
+        const resItem = Array.isArray(data?.resultados) ? data.resultados[0] : null;
+        if (resItem?.status === 'falhou') {
+          mostrarFeedback('erro', `Falha no envio WhatsApp: ${resItem?.detalhe || ''}`);
+        } else {
+          mostrarFeedback('ok', 'Automação WhatsApp executada e log atualizado.');
+        }
+      }
+
+      await carregarDadosOperacionais(empresa.id);
+    } finally {
+      setDisparandoWhatsAppId(null);
+    }
+  }
+
+  const servicosFiltradosAgenda = useMemo(() => {
     const termo = buscaServico.trim().toLowerCase();
-    return servicos.filter((s) => {
-      if (!termo && s.data_agendamento !== dataFiltroAgenda) return false;
-      if (filtroStatusAgenda === 'pendentes' && s.feito) return false;
-      if (filtroStatusAgenda === 'feitos' && !s.feito) return false;
+
+    return servicos.filter((srv) => {
+      if (filtroStatusAgenda === 'pendentes' && srv.feito) return false;
+      if (filtroStatusAgenda === 'feitos' && !srv.feito) return false;
 
       if (termo) {
-        const nomeCli = (s.clientes?.nome || '').toLowerCase();
-        const tipoSrv = (s.tipo_servico || '').toLowerCase();
-        const descSrv = (s.descricao || '').toLowerCase();
-        return (
-          nomeCli.includes(termo) ||
-          tipoSrv.includes(termo) ||
-          descSrv.includes(termo)
-        );
+        const nomeCliente = (srv.clientes?.nome || '').toLowerCase();
+        const tipo = (srv.tipo_servico || '').toLowerCase();
+        const desc = (srv.descricao || '').toLowerCase();
+        return nomeCliente.includes(termo) || tipo.includes(termo) || desc.includes(termo);
       }
-      return true;
+
+      return srv.data_agendamento === dataFiltroAgenda;
     });
   }, [servicos, dataFiltroAgenda, filtroStatusAgenda, buscaServico]);
 
-  const resumoFinanceiro = useMemo(() => {
-    const hoje = new Date(`${hojeISO}T00:00:00`);
-    const filtrados = servicos.filter((s) => {
-      const dt = new Date(`${s.data_agendamento}T00:00:00`);
-      if (filtroPeriodo === 'hoje') return s.data_agendamento === hojeISO;
-      if (filtroPeriodo === 'semana') {
-        const diffDias = (hoje.getTime() - dt.getTime()) / (1000 * 3600 * 24);
-        return diffDias >= -7 && diffDias <= 7;
-      }
-      if (filtroPeriodo === 'mes') {
-        return (
-          dt.getMonth() === hoje.getMonth() &&
-          dt.getFullYear() === hoje.getFullYear()
-        );
-      }
-      return (
-        s.data_agendamento >= dataInicioCustom &&
-        s.data_agendamento <= dataFimCustom
-      );
-    });
+  const servicosPeriodoFinanceiro = useMemo(() => {
+    let inicio = hojeISO;
+    let fim = hojeISO;
 
-    const rendaRealizada = filtrados
-      .filter((s) => s.feito)
-      .reduce((acc, s) => acc + Number(s.valor), 0);
-    const valorPendente = filtrados
-      .filter((s) => !s.feito)
-      .reduce((acc, s) => acc + Number(s.valor), 0);
+    if (filtroPeriodo === 'hoje') {
+      inicio = hojeISO;
+      fim = hojeISO;
+    } else if (filtroPeriodo === 'semana') {
+      inicio = deslocarDiasISO(hojeISO, -6);
+      fim = hojeISO;
+    } else if (filtroPeriodo === 'mes') {
+      const agora = new Date();
+      const ano = agora.getFullYear();
+      const mes = String(agora.getMonth() + 1).padStart(2, '0');
+      inicio = `${ano}-${mes}-01`;
+      fim = `${ano}-${mes}-31`;
+    } else if (filtroPeriodo === 'personalizado') {
+      inicio = dataInicioCustom;
+      fim = dataFimCustom;
+    }
 
-    return {
-      rendaRealizada,
-      valorPendente,
-      previsaoTotal: rendaRealizada + valorPendente,
-      qtdFeitos: filtrados.filter((s) => s.feito).length,
-      qtdPendentes: filtrados.filter((s) => !s.feito).length,
-    };
+    return servicos.filter((s) => s.data_agendamento >= inicio && s.data_agendamento <= fim);
   }, [servicos, filtroPeriodo, dataInicioCustom, dataFimCustom, hojeISO]);
 
-  const corPrimaria = config?.cor_primaria_custom || '#1D4ED8';
+  const resumoFinanceiro = useMemo(() => {
+    const realizado = servicosPeriodoFinanceiro
+      .filter((s) => s.feito)
+      .reduce((acc, s) => acc + Number(s.valor || 0), 0);
+    const previsto = servicosPeriodoFinanceiro
+      .filter((s) => !s.feito)
+      .reduce((acc, s) => acc + Number(s.valor || 0), 0);
 
-  const corFlocoHeader = useMemo(() => {
-    const hex = corPrimaria.toLowerCase();
-    if (
-      hex.includes('ef4444') ||
-      hex.includes('dc2626') ||
-      hex.includes('e11d48') ||
-      hex.includes('f43f5e') ||
-      hex.includes('b91c1c') ||
-      hex.includes('ff')
-    ) {
-      return '#FBCFE8';
-    }
-    if (hex.includes('10b981') || hex.includes('059669') || hex.includes('16a34a')) {
-      return '#A7F3D0';
-    }
-    if (hex.includes('f59e0b') || hex.includes('d97706') || hex.includes('ea580c')) {
-      return '#FDE68A';
-    }
-    return '#BAE6FD';
-  }, [corPrimaria]);
+    return {
+      realizado,
+      previsto,
+      total: realizado + previsto,
+    };
+  }, [servicosPeriodoFinanceiro]);
 
-  const bgPage = darkMode ? 'bg-slate-950 text-slate-100' : 'bg-[#F8FAFC] text-[#0F172A]';
-  const bgCard = darkMode
+  const preventivasPendentes = useMemo(
+    () => preventivas.filter((p) => p.status === 'pendente'),
+    [preventivas]
+  );
+
+  const preventivasAtrasadas = useMemo(
+    () => preventivasPendentes.filter((p) => p.data_prevista < hojeISO),
+    [preventivasPendentes, hojeISO]
+  );
+
+  const preventivasHoje = useMemo(
+    () => preventivasPendentes.filter((p) => p.data_prevista === hojeISO),
+    [preventivasPendentes, hojeISO]
+  );
+
+  const preventivasProximas = useMemo(
+    () => preventivasPendentes.filter((p) => p.data_prevista > hojeISO),
+    [preventivasPendentes, hojeISO]
+  );
+
+  function obterUltimoLogPreventiva(manutencaoId: string): LogWhatsAppPreventiva | undefined {
+    return logsWhatsApp.find((l) => l.manutencao_id === manutencaoId);
+  }
+
+  const classesBase = temaEscuro
+    ? 'min-h-screen bg-slate-950 text-slate-100'
+    : 'min-h-screen bg-slate-50 text-slate-900';
+
+  const classeCard = temaEscuro
     ? 'bg-slate-900 border-slate-800 text-slate-100'
-    : 'bg-white border-[#E2E8F0] text-[#0F172A]';
-  const textMuted = darkMode ? 'text-slate-400' : 'text-[#64748B]';
-  const inputClass = darkMode
-    ? 'w-full px-3.5 py-2.5 rounded-xl border border-slate-700 bg-slate-800 text-slate-100 text-sm focus:outline-none focus:border-sky-500'
-    : 'w-full px-3.5 py-2.5 rounded-xl border border-[#CBD5E1] bg-white text-[#0F172A] text-sm focus:outline-none focus:border-[#1D4ED8]';
+    : 'bg-white border-slate-200 text-slate-900';
 
-  // Tela de Login alinhada com Flocos de Neve
+  const classeInput = temaEscuro
+    ? 'min-w-0 w-full box-border rounded-xl border border-slate-700 bg-slate-800 px-3 py-2.5 text-sm text-slate-100 focus:border-blue-500 focus:outline-none'
+    : 'min-w-0 w-full box-border rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none';
+
+  if (carregando && !usuario) {
+    return (
+      <div className={`${classesBase} flex items-center justify-center p-6`}>
+        <div className="flex flex-col items-center gap-3 text-center">
+          <ClimaControlLogo size={44} />
+          <p className="text-sm font-medium opacity-75">Carregando operação...</p>
+        </div>
+      </div>
+    );
+  }
+
   if (!usuario || !empresa) {
     return (
-      <div className={`min-h-screen flex flex-col ${bgPage}`}>
-        <div className="relative overflow-hidden bg-gradient-to-br from-[#1E3A8A] via-[#1D4ED8] to-[#0284C7] text-white px-6 pt-10 pb-10 rounded-b-[2rem] shadow-lg">
-          <FundoFlocosNeve corFloco="#BAE6FD" />
-          <div className="relative z-10 max-w-md mx-auto">
-            <div className="flex items-center justify-between">
-              <div className="bg-white/95 backdrop-blur px-4 py-2.5 rounded-2xl inline-flex shadow-md">
-                <ClimaControlLogo size={36} subtitle="HVAC Gestão & Campo" />
+      <div className={`${classesBase} flex flex-col justify-center p-4 sm:p-6`}>
+        <div className={`mx-auto w-full max-w-md rounded-2xl border p-6 shadow-sm ${classeCard}`}>
+          <div className="mb-6 flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <ClimaControlLogo size={40} />
+              <div>
+                <h1 className="text-lg font-bold tracking-tight">ClimaControl</h1>
+                <p className="text-xs opacity-70">Operação & Manutenção HVAC</p>
               </div>
-              <button
-                type="button"
-                onClick={() => setDarkMode((d) => !d)}
-                className="p-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white transition cursor-pointer"
-                title={darkMode ? 'Ativar Modo Claro' : 'Ativar Modo Noturno'}
-              >
-                {darkMode ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
-              </button>
             </div>
-            <h1 className="text-2xl font-bold mt-6">Entrar</h1>
-            <p className="text-sky-100 text-sm mt-1">
-              Acesse sua conta para gerenciar atendimentos em campo.
-            </p>
+            <button
+              type="button"
+              onClick={() => setTemaEscuro((v) => !v)}
+              className="rounded-xl border border-slate-300/60 p-2 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+              aria-label="Alternar tema"
+            >
+              {temaEscuro ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
           </div>
-        </div>
 
-        <form
-          onSubmit={handleLoginMobile}
-          className="max-w-md w-full mx-auto px-6 pt-6 pb-8"
-        >
-          <div className={`rounded-3xl shadow-xl border p-6 space-y-4 ${bgCard}`}>
+          <form onSubmit={handleLoginMobile} className="space-y-4">
             <div>
-              <label className={`block text-xs font-bold uppercase mb-1.5 ${textMuted}`}>
+              <label className="mb-1 block text-xs font-semibold uppercase tracking-wide opacity-80">
                 E-mail
               </label>
               <input
@@ -990,12 +1002,12 @@ export default function MobileFieldApp() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="nome@empresa.com.br"
-                className={inputClass}
+                className={classeInput}
               />
             </div>
 
             <div>
-              <label className={`block text-xs font-bold uppercase mb-1.5 ${textMuted}`}>
+              <label className="mb-1 block text-xs font-semibold uppercase tracking-wide opacity-80">
                 Senha
               </label>
               <input
@@ -1004,230 +1016,157 @@ export default function MobileFieldApp() {
                 value={senha}
                 onChange={(e) => setSenha(e.target.value)}
                 placeholder="••••••••"
-                className={inputClass}
+                className={classeInput}
               />
             </div>
 
+            <label className="flex items-center gap-2 text-xs font-medium opacity-85">
+              <input
+                type="checkbox"
+                checked={manterConectado}
+                onChange={(e) => setManterConectado(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+              Manter conectado
+            </label>
+
             {erroAuth && (
-              <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-500 text-xs font-semibold flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>{erroAuth}</span>
+              <div className="rounded-xl border border-red-300 bg-red-50 px-3 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
+                {erroAuth}
               </div>
             )}
 
             <button
               type="submit"
               disabled={carregando}
-              className="w-full py-3.5 rounded-2xl bg-[#1D4ED8] hover:bg-[#1E3A8A] text-white font-bold text-sm shadow-md transition cursor-pointer"
+              className="w-full rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-60"
             >
-              {carregando ? 'Conectando...' : 'Entrar'}
+              {carregando ? 'Entrando...' : 'Entrar'}
             </button>
-          </div>
-        </form>
-
-        <p className={`text-center text-xs mt-auto pb-6 ${textMuted}`}>
-          Conexão criptografada HTTPS • Sincronização em tempo real
-        </p>
+          </form>
+        </div>
       </div>
     );
   }
 
-  const isGestor = usuario.perfil === 'gestor';
+  const titulosAba: Record<AbaMobile, string> = {
+    agenda: 'Agenda de Serviços',
+    clientes: 'Clientes',
+    contratos: 'Contratos',
+    preventiva: 'Manutenção Preventiva',
+    financeiro: 'Financeiro',
+  };
 
   return (
-    <div className={`min-h-screen pb-24 ${bgPage}`}>
-      {/* Cabeçalho da Empresa com Gradiente e Flocos de Neve */}
-      <header
-        style={{
-          background: `linear-gradient(135deg, ${corPrimaria} 0%, ${corPrimaria}dd 100%)`,
-        }}
-        className="relative overflow-hidden text-white px-5 pt-5 pb-6 rounded-b-3xl shadow-md sticky top-0 z-20"
+    <div className={`${classesBase} w-full max-w-full overflow-x-hidden pb-24`}>
+      <div
+        className={`sticky top-0 z-20 border-b px-4 py-3 backdrop-blur-sm ${
+          temaEscuro ? 'border-slate-800 bg-slate-950/90' : 'border-slate-200 bg-white/90'
+        }`}
       >
-        <FundoFlocosNeve corFloco={corFlocoHeader} />
-        <div className="relative z-10 max-w-xl mx-auto flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            {empresa.logo_url ? (
-              <img
-                src={empresa.logo_url}
-                alt={empresa.nome}
-                className="w-12 h-12 rounded-2xl object-contain bg-white p-1.5 shadow shrink-0"
-              />
-            ) : (
-              <div className="w-12 h-12 rounded-2xl bg-white/20 flex items-center justify-center font-extrabold text-lg shrink-0">
-                {empresa.nome.slice(0, 2).toUpperCase()}
-              </div>
-            )}
-            <div className="min-w-0">
-              <h1 className="font-bold text-base leading-tight truncate">{empresa.nome}</h1>
-              <p className="text-xs text-white/85 truncate">
-                {usuario.nome} • {isGestor ? 'Gestor' : 'Técnico'}
-              </p>
-            </div>
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="truncate text-base font-bold">{titulosAba[aba]}</h1>
+            <p className="truncate text-xs opacity-65">
+              {empresa.nome} • {usuario.nome}
+            </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              onClick={solicitarPermissaoNotificacao}
-              className={`p-2 rounded-xl transition cursor-pointer relative ${
-                permissaoNotificacao === 'granted'
-                  ? 'bg-emerald-500/30 text-white'
-                  : 'bg-white/15 hover:bg-white/25 text-white'
-              }`}
-              title={
-                permissaoNotificacao === 'granted'
-                  ? 'Notificações de serviço ativadas'
-                  : 'Ativar alertas de serviços no celular'
-              }
+              onClick={() => setTemaEscuro((v) => !v)}
+              className="rounded-xl border border-slate-300/70 p-2 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+              aria-label="Alternar tema"
             >
-              {alertasProximidade.length > 0 ? (
-                <BellRing className="w-4 h-4 animate-bounce" />
-              ) : (
-                <Bell className="w-4 h-4" />
-              )}
-              {alertasProximidade.length > 0 && (
-                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-amber-400 text-slate-950 text-[10px] font-extrabold flex items-center justify-center">
-                  {alertasProximidade.length}
-                </span>
-              )}
+              {temaEscuro ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
-
-            <button
-              type="button"
-              onClick={() => setDarkMode((d) => !d)}
-              className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white transition cursor-pointer"
-              title={darkMode ? 'Modo Claro' : 'Modo Noturno'}
-            >
-              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-
             <button
               type="button"
               onClick={handleLogout}
-              className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white transition cursor-pointer"
-              title="Sair"
+              className="flex items-center gap-1.5 rounded-xl border border-slate-300/70 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Sair</span>
             </button>
           </div>
         </div>
-      </header>
+      </div>
 
-      <main className="max-w-xl mx-auto px-4 pt-4 space-y-4">
-        {/* Banner de Alertas de Serviços Próximos */}
-        {alertasProximidade.length > 0 && (
-          <div className="rounded-2xl border border-amber-400/60 bg-amber-500/15 p-3.5 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-extrabold uppercase tracking-wide text-amber-500 flex items-center gap-1.5">
-                <BellRing className="w-4 h-4" /> Alerta de Serviço Próximo
-              </span>
-              {permissaoNotificacao !== 'granted' && (
-                <button
-                  type="button"
-                  onClick={solicitarPermissaoNotificacao}
-                  className="text-[11px] font-bold underline text-amber-500 cursor-pointer"
-                >
-                  Ativar push no celular
-                </button>
-              )}
-            </div>
-            {alertasProximidade.map((alerta) => (
-              <div key={alerta.id} className={`p-2.5 rounded-xl border text-xs ${bgCard}`}>
-                <p className="font-bold">{alerta.titulo}</p>
-                <p className={textMuted}>{alerta.detalhe}</p>
-              </div>
-            ))}
+      {feedbackBanner && (
+        <div className="mx-auto mt-3 max-w-5xl px-4">
+          <div
+            className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+              feedbackBanner.tipo === 'ok'
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200'
+                : 'border-red-300 bg-red-50 text-red-800 dark:border-red-800 dark:bg-red-950/60 dark:text-red-200'
+            }`}
+          >
+            <span>{feedbackBanner.texto}</span>
+            <button
+              type="button"
+              onClick={() => setFeedbackBanner(null)}
+              className="ml-2 opacity-70 hover:opacity-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
-        )}
+        </div>
+      )}
 
-        {/* ==================== ABA AGENDA ==================== */}
+      <main className="mx-auto w-full max-w-5xl space-y-4 px-4 pt-4">
         {aba === 'agenda' && (
-          <>
-            <div className={`rounded-2xl border p-4 shadow-sm space-y-3 ${bgCard}`}>
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-bold">Agenda de Serviços</h2>
-                  <p className={`text-xs ${textMuted}`}>
-                    {servicosAgendaDia.length} atendimento(s){' '}
-                    {buscaServico.trim() ? 'encontrado(s)' : 'no dia'}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => abrirModalNovoServico()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1D4ED8] hover:bg-[#1E3A8A] text-white text-xs font-bold shadow-sm cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" /> Novo Serviço
-                </button>
-              </div>
-
-              {/* Campo de Busca por Nome do Cliente ou Serviço */}
-              <div className="relative">
-                <Search
-                  className={`w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 ${textMuted}`}
-                />
-                <input
-                  type="text"
-                  value={buscaServico}
-                  onChange={(e) => setBuscaServico(e.target.value)}
-                  placeholder="Buscar serviço por nome do cliente..."
-                  className={`${inputClass} pl-9 pr-8`}
-                />
-                {buscaServico && (
-                  <button
-                    type="button"
-                    onClick={() => setBuscaServico('')}
-                    className={`absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md cursor-pointer ${textMuted}`}
-                    title="Limpar busca"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-
-              {/* Navegação de Data */}
-              {!buscaServico.trim() && (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setDataFiltroAgenda((d) => deslocarDiasISO(d, -1))}
-                    className={`px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer ${
-                      darkMode ? 'border-slate-700 bg-slate-800' : 'border-slate-200 bg-slate-50'
-                    }`}
-                  >
-                    ←
-                  </button>
+          <section className="space-y-4">
+            <div className={`w-full max-w-full overflow-hidden rounded-2xl border p-3.5 ${classeCard}`}>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="min-w-0">
+                  <label className="mb-1 block text-xs font-semibold opacity-75">Data</label>
                   <input
                     type="date"
                     value={dataFiltroAgenda}
                     onChange={(e) => setDataFiltroAgenda(e.target.value)}
-                    className={`${inputClass} text-center font-semibold`}
+                    className={classeInput}
                   />
+                </div>
+
+                <div className="min-w-0">
+                  <label className="mb-1 block text-xs font-semibold opacity-75">
+                    Buscar cliente ou serviço
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="text"
+                      value={buscaServico}
+                      onChange={(e) => setBuscaServico(e.target.value)}
+                      placeholder="Ex.: Gustavo, Limpeza..."
+                      className={`${classeInput} pr-9`}
+                    />
+                    <Search className="pointer-events-none absolute right-3 top-3 h-4 w-4 opacity-50" />
+                  </div>
+                </div>
+
+                <div className="flex min-w-0 items-end">
                   <button
                     type="button"
-                    onClick={() => setDataFiltroAgenda((d) => deslocarDiasISO(d, 1))}
-                    className={`px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer ${
-                      darkMode ? 'border-slate-700 bg-slate-800' : 'border-slate-200 bg-slate-50'
-                    }`}
+                    onClick={() => abrirModalNovoServico()}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
                   >
-                    →
+                    <Plus className="h-4 w-4" />
+                    Novo Serviço
                   </button>
                 </div>
-              )}
+              </div>
 
-              {/* Filtro de Status */}
-              <div className="grid grid-cols-3 gap-2">
+              <div className="mt-3 flex flex-wrap gap-2">
                 {(['todos', 'pendentes', 'feitos'] as FiltroStatusAgenda[]).map((st) => (
                   <button
                     key={st}
                     type="button"
                     onClick={() => setFiltroStatusAgenda(st)}
-                    className={`py-1.5 rounded-xl text-xs font-bold capitalize border transition cursor-pointer ${
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold capitalize transition ${
                       filtroStatusAgenda === st
-                        ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                        : darkMode
-                        ? 'bg-slate-800 text-slate-300 border-slate-700'
-                        : 'bg-slate-50 text-slate-600 border-slate-200'
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
                     }`}
                   >
                     {st}
@@ -1236,942 +1175,1053 @@ export default function MobileFieldApp() {
               </div>
             </div>
 
-            <div className="space-y-3">
-              {servicosAgendaDia.length === 0 ? (
-                <div
-                  className={`rounded-2xl border p-8 text-center text-sm ${bgCard} ${textMuted}`}
-                >
-                  {buscaServico.trim()
-                    ? 'Nenhum serviço encontrado para este nome.'
-                    : 'Nenhum serviço agendado para esta data.'}
-                </div>
-              ) : (
-                servicosAgendaDia.map((srv) => {
-                  const cli = srv.clientes;
-                  const nav = cli ? gerarLinksNavegacao(cli) : null;
-                  const linkZap = cli?.telefone_whatsapp
-                    ? gerarLinkWhatsApp(
-                        cli.telefone_whatsapp,
-                        `Olá ${cli.nome}, aqui é da ${empresa.nome} sobre seu atendimento de ${srv.tipo_servico}.`
-                      )
-                    : null;
-
+            {servicosFiltradosAgenda.length === 0 ? (
+              <div className={`rounded-2xl border p-8 text-center ${classeCard}`}>
+                <Wrench className="mx-auto mb-2 h-8 w-8 opacity-40" />
+                <p className="text-sm font-semibold">Nenhum serviço encontrado</p>
+                <p className="mt-1 text-xs opacity-65">
+                  Altere a data, limpe a busca ou cadastre um novo serviço.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {servicosFiltradosAgenda.map((srv) => {
+                  const linkZap = gerarLinkWhatsApp(srv.clientes?.telefone_whatsapp);
                   return (
                     <div
                       key={srv.id}
-                      className={`rounded-2xl border p-4 shadow-sm transition ${bgCard} ${
-                        srv.feito ? 'opacity-80' : ''
-                      }`}
+                      className={`w-full max-w-full overflow-hidden rounded-2xl border p-4 ${classeCard}`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sky-500/15 text-sky-500 text-xs font-bold">
-                              <Clock className="w-3.5 h-3.5" />
-                              {srv.data_agendamento.split('-').reverse().join('/')} •{' '}
-                              {srv.hora_agendamento.slice(0, 5)}
-                            </span>
-                            <span className="text-xs font-bold uppercase text-[#1D4ED8] dark:text-sky-400">
-                              {srv.tipo_servico}
-                            </span>
-                          </div>
-                          <h3 className="font-bold text-base mt-1.5">
-                            {cli?.nome || 'Cliente'}
-                          </h3>
-                          {srv.descricao && (
-                            <p className={`text-xs mt-0.5 ${textMuted}`}>{srv.descricao}</p>
+                      <div className="flex items-start justify-between gap-3">
+                        <button
+                          type="button"
+                          onClick={() => alternarStatusServico(srv)}
+                          className="flex min-w-0 items-start gap-3 text-left"
+                        >
+                          {srv.feito ? (
+                            <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-500" />
+                          ) : (
+                            <Circle className="mt-0.5 h-5 w-5 shrink-0 text-blue-500" />
                           )}
-                        </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold opacity-75">
+                              <span className="flex items-center gap-1">
+                                <Clock className="h-3.5 w-3.5" />
+                                {srv.hora_agendamento}
+                              </span>
+                              <span>•</span>
+                              <span>{formatarDataBR(srv.data_agendamento)}</span>
+                              <span>•</span>
+                              <span className="rounded-md bg-blue-500/10 px-2 py-0.5 text-blue-600 dark:text-blue-400">
+                                {srv.tipo_servico}
+                              </span>
+                            </div>
+                            <h3
+                              className={`mt-1 truncate text-base font-bold ${
+                                srv.feito ? 'line-through opacity-60' : ''
+                              }`}
+                            >
+                              {srv.clientes?.nome || 'Cliente'}
+                            </h3>
+                            {srv.descricao && (
+                              <p className="mt-1 text-xs opacity-75">{srv.descricao}</p>
+                            )}
+                          </div>
+                        </button>
 
-                        <div className="text-right shrink-0">
-                          <span className="font-extrabold text-sm text-emerald-500 block">
-                            {formatarMoeda(Number(srv.valor))}
+                        <div className="flex shrink-0 flex-col items-end gap-2">
+                          <span className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                            {formatarMoeda(srv.valor)}
                           </span>
                           <button
                             type="button"
                             onClick={() => abrirModalEditarServico(srv)}
-                            className={`mt-1 inline-flex items-center gap-1 text-[11px] font-semibold hover:underline cursor-pointer ${textMuted}`}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300/80 px-2.5 py-1 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                           >
-                            <Edit3 className="w-3 h-3" /> Editar
+                            <Edit3 className="h-3.5 w-3.5" />
+                            Editar
                           </button>
                         </div>
                       </div>
 
-                      {cli && (
-                        <div
-                          className={`mt-3 pt-3 border-t text-xs space-y-2 ${
-                            darkMode ? 'border-slate-800' : 'border-slate-100'
-                          }`}
-                        >
-                          <p className={`flex items-start gap-1.5 ${textMuted}`}>
-                            <MapPin className="w-3.5 h-3.5 text-sky-500 shrink-0 mt-0.5" />
-                            <span>
-                              {cli.rua}, {cli.numero} - {cli.bairro}, {cli.cidade}/{cli.estado}
-                            </span>
-                          </p>
-
-                          <div className="flex flex-wrap gap-2">
-                            {linkZap && (
-                              <a
-                                href={linkZap}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
-                              >
-                                <MessageCircle className="w-3.5 h-3.5" /> WhatsApp
-                              </a>
-                            )}
-                            {nav && (
-                              <>
-                                <a
-                                  href={nav.googleMaps}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-sky-500/15 text-sky-500 font-bold"
-                                >
-                                  <Navigation className="w-3.5 h-3.5" /> Maps
-                                </a>
-                                <a
-                                  href={nav.waze}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-indigo-500/15 text-indigo-400 font-bold"
-                                >
-                                  <Navigation className="w-3.5 h-3.5" /> Waze
-                                </a>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => alternarFeitoServico(srv)}
-                        className={`mt-3 w-full py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer ${
-                          srv.feito
-                            ? 'bg-emerald-600 text-white'
-                            : darkMode
-                            ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
-                            : 'bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] border border-[#BFDBFE]'
-                        }`}
-                      >
-                        {srv.feito ? (
-                          <>
-                            <CheckCircle2 className="w-4 h-4" /> FEITO (Concluído)
-                          </>
-                        ) : (
-                          <>
-                            <Circle className="w-4 h-4" /> Marcar como FEITO
-                          </>
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-3 text-xs dark:border-slate-800">
+                        <span className="truncate opacity-70">
+                          {srv.clientes?.rua}, {srv.clientes?.numero} - {srv.clientes?.bairro}
+                        </span>
+                        {linkZap && (
+                          <a
+                            href={linkZap}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-700"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            WhatsApp
+                          </a>
                         )}
-                      </button>
+                      </div>
                     </div>
                   );
-                })
-              )}
-            </div>
-          </>
+                })}
+              </div>
+            )}
+          </section>
         )}
 
-        {/* ==================== ABA CLIENTES ==================== */}
         {aba === 'clientes' && (
-          <>
-            <div
-              className={`rounded-2xl border p-4 shadow-sm flex items-center justify-between ${bgCard}`}
-            >
-              <div>
-                <h2 className="text-sm font-bold">Clientes Cadastrados</h2>
-                <p className={`text-xs ${textMuted}`}>{clientes.length} cliente(s) ativo(s)</p>
-              </div>
+          <section className="space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-xs font-semibold opacity-75">
+                {clientes.length} cliente(s) cadastrado(s)
+              </p>
               <button
                 type="button"
                 onClick={abrirModalNovoCliente}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1D4ED8] hover:bg-[#1E3A8A] text-white text-xs font-bold shadow-sm cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
               >
-                <Plus className="w-4 h-4" /> Novo Cliente
+                <Plus className="h-4 w-4" />
+                Novo Cliente
               </button>
             </div>
 
-            <div className="space-y-3">
-              {clientes.map((cli) => {
-                const nav = gerarLinksNavegacao(cli);
-                const linkWhatsApp = gerarLinkWhatsApp(
-                  cli.telefone_whatsapp,
-                  `Olá ${cli.nome}, aqui é da ${empresa.nome}!`
-                );
-
-                return (
-                  <div
-                    key={cli.id}
-                    className={`rounded-2xl border p-4 shadow-sm space-y-2.5 ${bgCard}`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <h3 className="font-bold text-base">{cli.nome}</h3>
-                        <p className={`text-xs flex items-center gap-1 mt-0.5 ${textMuted}`}>
-                          <Phone className="w-3.5 h-3.5 text-emerald-500" />
-                          {cli.telefone_whatsapp}
-                        </p>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => abrirModalEditarCliente(cli)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold cursor-pointer ${
-                          darkMode
-                            ? 'border-slate-700 bg-slate-800 text-slate-300'
-                            : 'border-slate-200 bg-slate-50 text-slate-600'
-                        }`}
-                      >
-                        <Edit3 className="w-3.5 h-3.5" /> Editar
-                      </button>
-                    </div>
-
-                    <p className={`text-xs flex items-start gap-1.5 ${textMuted}`}>
-                      <MapPin className="w-3.5 h-3.5 text-sky-500 shrink-0 mt-0.5" />
-                      <span>
-                        {cli.rua}, {cli.numero} - {cli.bairro}, {cli.cidade}/{cli.estado}
-                      </span>
-                    </p>
-
-                    {cli.aparelhos_info?.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {cli.aparelhos_info.map((ap, i) => (
-                          <span
-                            key={i}
-                            className="px-2.5 py-1 rounded-lg bg-sky-500/15 text-sky-500 text-[11px] font-semibold"
-                          >
-                            {ap.marca} {ap.modelo || ''} • {ap.btus} ({ap.ambiente})
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    <div className="pt-2 flex flex-wrap gap-2">
-                      {cli.telefone_whatsapp && (
-                        <a
-                          href={linkWhatsApp}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm"
+            {clientes.length === 0 ? (
+              <div className={`rounded-2xl border p-8 text-center ${classeCard}`}>
+                <Users className="mx-auto mb-2 h-8 w-8 opacity-40" />
+                <p className="text-sm font-semibold">Nenhum cliente cadastrado</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {clientes.map((cli) => {
+                  const nav = gerarLinksNavegacao(cli);
+                  const zapUrl = gerarLinkWhatsApp(
+                    cli.telefone_whatsapp,
+                    `Olá ${cli.nome}, tudo bem?`
+                  );
+                  return (
+                    <div
+                      key={cli.id}
+                      className={`w-full max-w-full overflow-hidden rounded-2xl border p-4 ${classeCard}`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="truncate text-base font-bold">{cli.nome}</h3>
+                          <p className="mt-0.5 flex items-center gap-1 text-xs opacity-75">
+                            <Phone className="h-3.5 w-3.5" />
+                            {cli.telefone_whatsapp || 'Sem telefone'}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => abrirModalEditarCliente(cli)}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-300/80 px-2.5 py-1 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                         >
-                          <MessageCircle className="w-4 h-4" /> WhatsApp
-                        </a>
+                          <Edit3 className="h-3.5 w-3.5" />
+                          Editar
+                        </button>
+                      </div>
+
+                      <p className="mt-2 flex items-start gap-1.5 text-xs opacity-80">
+                        <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-blue-500" />
+                        <span>
+                          {cli.rua}, {cli.numero} - {cli.bairro}, {cli.cidade}/{cli.estado}
+                        </span>
+                      </p>
+
+                      {cli.observacoes && (
+                        <p className="mt-2 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs opacity-80 dark:bg-slate-800">
+                          {cli.observacoes}
+                        </p>
                       )}
-                      <a
-                        href={nav.googleMaps}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-sky-500/15 text-sky-500 text-xs font-bold"
-                      >
-                        <Navigation className="w-3.5 h-3.5" /> Maps
-                      </a>
-                      <a
-                        href={nav.waze}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-indigo-500/15 text-indigo-400 text-xs font-bold"
-                      >
-                        <Navigation className="w-3.5 h-3.5" /> Waze
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => abrirModalNovoServico(cli.id)}
-                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" /> Agendar
-                      </button>
+
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {zapUrl && (
+                          <a
+                            href={zapUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            WhatsApp
+                          </a>
+                        )}
+                        <a
+                          href={nav.googleMaps}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300/80 px-3 py-1.5 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                        >
+                          <Navigation className="h-3.5 w-3.5" />
+                          Maps
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => abrirModalNovoServico(cli.id)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-blue-600/10 px-3 py-1.5 text-xs font-semibold text-blue-600 hover:bg-blue-600/20 dark:text-blue-400"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          Agendar
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          </>
+                  );
+                })}
+              </div>
+            )}
+          </section>
         )}
 
-        {/* ==================== ABA FINANCEIRO ==================== */}
-        {aba === 'financeiro' && (
-          <div className="space-y-4">
-            <div className={`rounded-2xl border p-4 shadow-sm space-y-3 ${bgCard}`}>
-              <h2 className="text-sm font-bold flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-[#1D4ED8]" /> Resumo Financeiro
-              </h2>
+        {aba === 'contratos' && (
+          <section className="space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold">Contratos Recorrentes</h2>
+                <p className="text-xs opacity-70">
+                  Cálculo automático da próxima execução por periodicidade.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={abrirModalNovoContrato}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
+              >
+                <Plus className="h-4 w-4" />
+                Novo Contrato
+              </button>
+            </div>
 
-              <div className="grid grid-cols-4 gap-1.5">
+            {contratos.length === 0 ? (
+              <div className={`rounded-2xl border p-8 text-center ${classeCard}`}>
+                <FileText className="mx-auto mb-2 h-8 w-8 opacity-40" />
+                <p className="text-sm font-semibold">Nenhum contrato cadastrado</p>
+                <p className="mt-1 text-xs opacity-65">
+                  Cadastre um contrato para gerar ciclos automáticos de manutenção preventiva.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {contratos.map((ctr) => {
+                  const zapLink = gerarLinkWhatsApp(ctr.clientes?.telefone_whatsapp);
+                  return (
+                    <div
+                      key={ctr.id}
+                      className={`w-full max-w-full overflow-hidden rounded-2xl border p-4 ${classeCard}`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-base font-bold">
+                              {ctr.clientes?.nome || 'Cliente'}
+                            </h3>
+                            <span className="rounded-full bg-blue-500/10 px-2.5 py-0.5 text-xs font-semibold capitalize text-blue-600 dark:text-blue-400">
+                              {ctr.periodicidade}
+                            </span>
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-xs font-semibold capitalize ${
+                                ctr.status === 'ativo'
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : ctr.status === 'vencido'
+                                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                  : 'bg-slate-500/15 text-slate-600 dark:text-slate-400'
+                              }`}
+                            >
+                              {ctr.status}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-xs opacity-75">
+                            WhatsApp: {ctr.clientes?.telefone_whatsapp || 'Não informado'} • Valor:{' '}
+                            <strong>{formatarMoeda(ctr.valor_recorrente)}</strong>
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setContratoParaExcluir(ctr)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-300 px-2.5 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Excluir
+                        </button>
+                      </div>
+
+                      <div className="mt-3 grid grid-cols-1 gap-2 rounded-xl bg-slate-100/80 p-3 text-xs sm:grid-cols-3 dark:bg-slate-800/70">
+                        <div>
+                          <span className="block opacity-65">Início</span>
+                          <strong className="font-semibold">
+                            {formatarDataBR(ctr.data_inicio)}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="block opacity-65">Próxima Execução</span>
+                          <strong className="font-semibold text-blue-600 dark:text-blue-400">
+                            {formatarDataBR(ctr.proxima_execucao)}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="block opacity-65">Renovação do Contrato</span>
+                          <strong className="font-semibold">
+                            {formatarDataBR(ctr.data_renovacao)}
+                          </strong>
+                        </div>
+                      </div>
+
+                      {ctr.observacoes && (
+                        <p className="mt-2 text-xs opacity-75">{ctr.observacoes}</p>
+                      )}
+
+                      {zapLink && (
+                        <div className="mt-3 flex justify-end">
+                          <a
+                            href={zapLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            Contatar Cliente
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {aba === 'preventiva' && (
+          <section className="space-y-4">
+            <div className="grid grid-cols-3 gap-2.5">
+              <div className={`rounded-2xl border p-3 ${classeCard}`}>
+                <span className="text-[11px] font-semibold text-red-600 dark:text-red-400">
+                  Atrasadas
+                </span>
+                <p className="mt-1 text-xl font-bold">{preventivasAtrasadas.length}</p>
+              </div>
+              <div className={`rounded-2xl border p-3 ${classeCard}`}>
+                <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                  Para Hoje
+                </span>
+                <p className="mt-1 text-xl font-bold">{preventivasHoje.length}</p>
+              </div>
+              <div className={`rounded-2xl border p-3 ${classeCard}`}>
+                <span className="text-[11px] font-semibold text-blue-600 dark:text-blue-400">
+                  Próximas
+                </span>
+                <p className="mt-1 text-xl font-bold">{preventivasProximas.length}</p>
+              </div>
+            </div>
+
+            {preventivasPendentes.length === 0 ? (
+              <div className={`rounded-2xl border p-8 text-center ${classeCard}`}>
+                <ShieldCheck className="mx-auto mb-2 h-8 w-8 text-emerald-500 opacity-75" />
+                <p className="text-sm font-semibold">Nenhuma manutenção preventiva pendente</p>
+                <p className="mt-1 text-xs opacity-65">
+                  Ao concluir uma preventiva, o próximo ciclo é agendado automaticamente.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {preventivasPendentes.map((item) => {
+                  const atrasada = item.data_prevista < hojeISO;
+                  const ehHoje = item.data_prevista === hojeISO;
+                  const ultimoLog = obterUltimoLogPreventiva(item.id);
+                  const periodicidade = item.contratos?.periodicidade || 'trimestral';
+
+                  return (
+                    <div
+                      key={item.id}
+                      className={`w-full max-w-full overflow-hidden rounded-2xl border p-4 ${classeCard}`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                                atrasada
+                                  ? 'bg-red-500/15 text-red-700 dark:text-red-300'
+                                  : ehHoje
+                                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                  : 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                              }`}
+                            >
+                              <AlertTriangle className="h-3.5 w-3.5" />
+                              {atrasada
+                                ? 'Atrasada'
+                                : ehHoje
+                                ? 'Vence Hoje'
+                                : `Prevista ${formatarDataBR(item.data_prevista)}`}
+                            </span>
+                            <span className="rounded-full bg-slate-500/15 px-2.5 py-0.5 text-xs font-semibold capitalize">
+                              {periodicidade}
+                            </span>
+                          </div>
+
+                          <h3 className="mt-1.5 text-base font-bold">
+                            {item.clientes?.nome || 'Cliente'}
+                          </h3>
+                          <p className="text-xs opacity-75">
+                            Data prevista: <strong>{formatarDataBR(item.data_prevista)}</strong> •
+                            WhatsApp: {item.clientes?.telefone_whatsapp || 'Sem número'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="mt-3 rounded-xl bg-slate-100/80 px-3 py-2 text-xs dark:bg-slate-800/70">
+                        <span className="font-semibold">Automação WhatsApp: </span>
+                        {ultimoLog ? (
+                          <span
+                            className={`font-semibold ${
+                              ultimoLog.status_envio === 'enviado'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : ultimoLog.status_envio === 'falhou'
+                                ? 'text-red-600 dark:text-red-400'
+                                : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            {ultimoLog.status_envio.toUpperCase()}
+                            {ultimoLog.enviado_em
+                              ? ` (${new Date(ultimoLog.enviado_em).toLocaleDateString('pt-BR')})`
+                              : ''}
+                          </span>
+                        ) : (
+                          <span className="opacity-70">Aguardando janela de disparo</span>
+                        )}
+                      </div>
+
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={salvando}
+                          onClick={() => concluirPreventivaEAgendarProxima(item)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                        >
+                          <Check className="h-4 w-4" />
+                          Marcar como Realizada
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={disparandoWhatsAppId === item.id}
+                          onClick={() => dispararWhatsAppPreventiva(item)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300/80 px-3.5 py-2 text-xs font-semibold hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:hover:bg-slate-800"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          {disparandoWhatsAppId === item.id
+                            ? 'Enviando...'
+                            : 'Enviar Alerta WhatsApp'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {aba === 'financeiro' && (
+          <section className="space-y-4">
+            <div className={`w-full max-w-full overflow-hidden rounded-2xl border p-4 ${classeCard}`}>
+              <label className="mb-2 block text-xs font-semibold uppercase tracking-wide opacity-75">
+                Período
+              </label>
+
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {(
                   [
                     { id: 'hoje', label: 'Hoje' },
-                    { id: 'semana', label: 'Semana' },
-                    { id: 'mes', label: 'Mês' },
-                    { id: 'personalizado', label: 'Período' },
-                  ] as { id: FiltroPeriodo; label: string }[]
-                ).map((item) => (
+                    { id: 'semana', label: '7 dias' },
+                    { id: 'mes', label: 'Este mês' },
+                    { id: 'personalizado', label: 'Personalizado' },
+                  ] as Array<{ id: FiltroPeriodo; label: string }>
+                ).map((p) => (
                   <button
-                    key={item.id}
+                    key={p.id}
                     type="button"
-                    onClick={() => setFiltroPeriodo(item.id)}
-                    className={`py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                      filtroPeriodo === item.id
-                        ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                        : darkMode
-                        ? 'bg-slate-800 text-slate-300 border-slate-700'
-                        : 'bg-slate-50 text-slate-600 border-slate-200'
+                    onClick={() => setFiltroPeriodo(p.id)}
+                    className={`min-w-0 truncate rounded-xl px-3 py-2 text-xs font-semibold transition ${
+                      filtroPeriodo === p.id
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
                     }`}
                   >
-                    {item.label}
+                    {p.label}
                   </button>
                 ))}
               </div>
 
               {filtroPeriodo === 'personalizado' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  <input
-                    type="date"
-                    value={dataInicioCustom}
-                    onChange={(e) => setDataInicioCustom(e.target.value)}
-                    className={inputClass}
-                  />
-                  <input
-                    type="date"
-                    value={dataFimCustom}
-                    onChange={(e) => setDataFimCustom(e.target.value)}
-                    className={inputClass}
-                  />
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="min-w-0">
+                    <label className="mb-1 block text-xs font-semibold opacity-75">
+                      Data inicial
+                    </label>
+                    <input
+                      type="date"
+                      value={dataInicioCustom}
+                      onChange={(e) => setDataInicioCustom(e.target.value)}
+                      className={classeInput}
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="mb-1 block text-xs font-semibold opacity-75">
+                      Data final
+                    </label>
+                    <input
+                      type="date"
+                      value={dataFimCustom}
+                      onChange={(e) => setDataFimCustom(e.target.value)}
+                      className={classeInput}
+                    />
+                  </div>
                 </div>
               )}
             </div>
 
-            <div className="grid grid-cols-1 gap-3">
-              <div className={`rounded-2xl border p-4 shadow-sm ${bgCard}`}>
-                <p className={`text-xs font-bold uppercase ${textMuted}`}>
-                  Renda Realizada ({resumoFinanceiro.qtdFeitos} feitos)
-                </p>
-                <p className="text-2xl font-extrabold text-emerald-500 mt-1">
-                  {formatarMoeda(resumoFinanceiro.rendaRealizada)}
-                </p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className={`rounded-2xl border p-4 ${classeCard}`}>
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                  <TrendingUp className="h-4 w-4" />
+                  Realizado
+                </span>
+                <p className="mt-1 text-xl font-bold">{formatarMoeda(resumoFinanceiro.realizado)}</p>
               </div>
 
-              <div className={`rounded-2xl border p-4 shadow-sm ${bgCard}`}>
-                <p className={`text-xs font-bold uppercase ${textMuted}`}>
-                  Valor Pendente ({resumoFinanceiro.qtdPendentes} não feitos)
-                </p>
-                <p className="text-2xl font-extrabold text-amber-500 mt-1">
-                  {formatarMoeda(resumoFinanceiro.valorPendente)}
-                </p>
+              <div className={`rounded-2xl border p-4 ${classeCard}`}>
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400">
+                  <Clock className="h-4 w-4" />
+                  Previsto
+                </span>
+                <p className="mt-1 text-xl font-bold">{formatarMoeda(resumoFinanceiro.previsto)}</p>
               </div>
 
-              <div className="rounded-2xl bg-gradient-to-r from-[#1E3A8A] to-[#1D4ED8] text-white p-5 shadow-md">
-                <p className="text-xs font-bold uppercase text-sky-200">Previsão Total</p>
-                <p className="text-3xl font-extrabold mt-1">
-                  {formatarMoeda(resumoFinanceiro.previsaoTotal)}
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* ==================== ABA VALORES (GESTOR) ==================== */}
-        {aba === 'valores' && isGestor && (
-          <div className="space-y-4">
-            <form
-              onSubmit={handleAdicionarNovoTipoServico}
-              className={`rounded-2xl border p-4 shadow-sm space-y-3 ${bgCard}`}
-            >
-              <h2 className="text-sm font-bold flex items-center gap-2">
-                <Plus className="w-4 h-4 text-[#1D4ED8]" /> Adicionar Novo Serviço na Tabela
-              </h2>
-              <p className={`text-xs ${textMuted}`}>
-                Crie novos tipos de atendimento além dos padrões para aparecerem na agenda com valor automático.
-              </p>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="sm:col-span-2">
-                  <label className={`block text-xs font-bold mb-1 ${textMuted}`}>
-                    Nome do Serviço
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Ex: Higienização Química / Desinstalação"
-                    value={novoTipoServicoNome}
-                    onChange={(e) => setNovoTipoServicoNome(e.target.value)}
-                    className={inputClass}
-                  />
-                </div>
-                <div>
-                  <label className={`block text-xs font-bold mb-1 ${textMuted}`}>
-                    Valor (R$)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    required
-                    placeholder="150.00"
-                    value={novoTipoServicoValor}
-                    onChange={(e) => setNovoTipoServicoValor(e.target.value)}
-                    className={inputClass}
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={salvandoValores}
-                className="w-full py-2.5 rounded-xl bg-[#1D4ED8] hover:bg-[#1E3A8A] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" /> Adicionar Serviço
-              </button>
-            </form>
-
-            <div className={`rounded-2xl border p-4 shadow-sm space-y-3 ${bgCard}`}>
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold">Valores Padrão dos Serviços</h3>
-                <button
-                  type="button"
-                  disabled={salvandoValores}
-                  onClick={() => persistirTabelaValores(mapaPrecos)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  {salvandoValores ? 'Salvando...' : 'Salvar Valores'}
-                </button>
-              </div>
-
-              <div className="space-y-2.5">
-                {Object.entries(mapaPrecos).map(([tipo, cfg]) => (
-                  <div
-                    key={tipo}
-                    className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
-                      darkMode ? 'border-slate-800 bg-slate-800/60' : 'border-slate-200 bg-slate-50'
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="font-bold text-sm truncate">{tipo}</p>
-                      <label
-                        className={`inline-flex items-center gap-1.5 text-xs mt-1 ${textMuted}`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={cfg.ativo}
-                          onChange={(e) =>
-                            setMapaPrecos((prev) => ({
-                              ...prev,
-                              [tipo]: { ...prev[tipo], ativo: e.target.checked },
-                            }))
-                          }
-                        />
-                        Ativo na agenda
-                      </label>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <span className={`text-xs font-bold ${textMuted}`}>R$</span>
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={cfg.valor_padrao}
-                        onChange={(e) =>
-                          setMapaPrecos((prev) => ({
-                            ...prev,
-                            [tipo]: {
-                              ...prev[tipo],
-                              valor_padrao: parseFloat(e.target.value) || 0,
-                            },
-                          }))
-                        }
-                        className={`w-24 px-2.5 py-1.5 rounded-lg border text-sm font-bold text-right ${
-                          darkMode
-                            ? 'border-slate-700 bg-slate-900 text-slate-100'
-                            : 'border-slate-300 bg-white text-slate-900'
-                        }`}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleRemoverTipoServico(tipo)}
-                        className="p-1.5 rounded-lg text-red-500 hover:bg-red-500/10 cursor-pointer"
-                        title="Remover tipo de serviço"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+              <div className={`rounded-2xl border p-4 ${classeCard}`}>
+                <span className="flex items-center gap-1.5 text-xs font-semibold opacity-75">
+                  <DollarSign className="h-4 w-4" />
+                  Total do Período
+                </span>
+                <p className="mt-1 text-xl font-bold">{formatarMoeda(resumoFinanceiro.total)}</p>
               </div>
             </div>
-          </div>
-        )}
-
-        {/* ==================== ABA EQUIPE (GESTOR) ==================== */}
-        {aba === 'equipe' && isGestor && (
-          <div className="space-y-4">
-            <form
-              onSubmit={handleCadastrarFuncionario}
-              className={`rounded-2xl border p-4 shadow-sm space-y-3 ${bgCard}`}
-            >
-              <h2 className="text-sm font-bold flex items-center gap-2">
-                <UserPlus className="w-4 h-4 text-[#1D4ED8]" /> Cadastrar Funcionário
-              </h2>
-
-              <input
-                type="text"
-                required
-                placeholder="Nome completo"
-                value={novoFunc.nome}
-                onChange={(e) => setNovoFunc((p) => ({ ...p, nome: e.target.value }))}
-                className={inputClass}
-              />
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <input
-                  type="email"
-                  required
-                  placeholder="E-mail de acesso"
-                  value={novoFunc.email}
-                  onChange={(e) => setNovoFunc((p) => ({ ...p, email: e.target.value }))}
-                  className={inputClass}
-                />
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  placeholder="Senha (mín. 6 caracteres)"
-                  value={novoFunc.senha}
-                  onChange={(e) => setNovoFunc((p) => ({ ...p, senha: e.target.value }))}
-                  className={inputClass}
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <input
-                  type="text"
-                  placeholder="Telefone / WhatsApp"
-                  value={novoFunc.telefone}
-                  onChange={(e) => setNovoFunc((p) => ({ ...p, telefone: e.target.value }))}
-                  className={inputClass}
-                />
-                <select
-                  value={novoFunc.perfil}
-                  onChange={(e) =>
-                    setNovoFunc((p) => ({
-                      ...p,
-                      perfil: e.target.value as 'tecnico' | 'gestor',
-                    }))
-                  }
-                  className={inputClass}
-                >
-                  <option value="tecnico">Técnico</option>
-                  <option value="gestor">Gestor</option>
-                </select>
-              </div>
-
-              <button
-                type="submit"
-                disabled={criandoFunc}
-                className="w-full py-2.5 rounded-xl bg-[#1D4ED8] hover:bg-[#1E3A8A] text-white text-xs font-bold cursor-pointer"
-              >
-                {criandoFunc ? 'Cadastrando...' : 'Adicionar Funcionário'}
-              </button>
-            </form>
-
-            <div className={`rounded-2xl border p-4 shadow-sm space-y-3 ${bgCard}`}>
-              <h3 className="text-sm font-bold">Equipe da Empresa ({tecnicos.length})</h3>
-              <div className="space-y-2.5">
-                {tecnicos.map((func) => (
-                  <div
-                    key={func.id}
-                    className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
-                      darkMode ? 'border-slate-800 bg-slate-800/60' : 'border-slate-200 bg-slate-50'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <p className="font-bold text-sm truncate">{func.nome}</p>
-                      <p className={`text-xs truncate ${textMuted}`}>
-                        {func.email} •{' '}
-                        <span className="uppercase font-semibold">{func.perfil}</span>
-                      </p>
-                    </div>
-
-                    {func.id !== usuario.id && (
-                      <button
-                        type="button"
-                        disabled={removendoUsuarioId === func.id}
-                        onClick={() => handleExcluirFuncionario(func)}
-                        className="p-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-500 transition cursor-pointer shrink-0"
-                        title="Excluir usuário definitivamente"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
+          </section>
         )}
       </main>
 
-      {/* ==================== MODAL NOVO / EDITAR SERVIÇO ==================== */}
-      {modalServico && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-4">
-          <form
-            onSubmit={salvarServico}
-            className={`w-full max-w-md rounded-3xl border p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto ${bgCard}`}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-base">
-                {servicoEditandoId ? 'Editar Serviço' : 'Novo Serviço'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setModalServico(false)}
-                className="p-1.5 rounded-lg hover:bg-slate-500/10 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div>
-              <label className={`block text-xs font-bold mb-1.5 ${textMuted}`}>Cliente</label>
-              <select
-                required
-                value={novoServico.cliente_id}
-                onChange={(e) =>
-                  setNovoServico((p) => ({ ...p, cliente_id: e.target.value }))
-                }
-                className={inputClass}
-              >
-                <option value="">Selecione o cliente...</option>
-                {clientes.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.nome}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="min-w-0">
-                <label className={`block text-xs font-bold mb-1.5 ${textMuted}`}>
-                  Data do Atendimento
-                </label>
-                <input
-                  type="date"
-                  required
-                  value={novoServico.data_agendamento}
-                  onChange={(e) =>
-                    setNovoServico((p) => ({ ...p, data_agendamento: e.target.value }))
-                  }
-                  className={inputClass}
-                />
-              </div>
-
-              <div className="min-w-0">
-                <label className={`block text-xs font-bold mb-1.5 ${textMuted}`}>
-                  Horário
-                </label>
-                <input
-                  type="time"
-                  required
-                  value={novoServico.hora_agendamento}
-                  onChange={(e) =>
-                    setNovoServico((p) => ({ ...p, hora_agendamento: e.target.value }))
-                  }
-                  className={inputClass}
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="min-w-0">
-                <label className={`block text-xs font-bold mb-1.5 ${textMuted}`}>
-                  Tipo de Serviço
-                </label>
-                <select
-                  value={novoServico.tipo_servico}
-                  onChange={(e) => handleChangeTipoServico(e.target.value)}
-                  className={inputClass}
-                >
-                  {tiposServicosDisponiveis.map(([tipo]) => (
-                    <option key={tipo} value={tipo}>
-                      {tipo}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="min-w-0">
-                <label className={`block text-xs font-bold mb-1.5 ${textMuted}`}>
-                  Valor (R$)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  required
-                  value={novoServico.valor}
-                  onChange={(e) =>
-                    setNovoServico((p) => ({ ...p, valor: e.target.value }))
-                  }
-                  className={inputClass}
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className={`block text-xs font-bold mb-1.5 ${textMuted}`}>
-                Técnico Responsável
-              </label>
-              <select
-                value={novoServico.tecnico_id}
-                onChange={(e) =>
-                  setNovoServico((p) => ({ ...p, tecnico_id: e.target.value }))
-                }
-                className={inputClass}
-              >
-                {tecnicos.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.nome}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className={`block text-xs font-bold mb-1.5 ${textMuted}`}>
-                Observações / Descrição
-              </label>
-              <textarea
-                rows={2}
-                value={novoServico.descricao}
-                onChange={(e) =>
-                  setNovoServico((p) => ({ ...p, descricao: e.target.value }))
-                }
-                placeholder="Detalhes do atendimento..."
-                className={inputClass}
-              />
-            </div>
-
-            <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setModalServico(false)}
-                className={`flex-1 py-2.5 rounded-xl border text-xs font-bold cursor-pointer ${
-                  darkMode ? 'border-slate-700' : 'border-slate-200'
-                }`}
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                className="flex-1 py-2.5 rounded-xl bg-[#1D4ED8] hover:bg-[#1E3A8A] text-white text-xs font-bold cursor-pointer"
-              >
-                Salvar Serviço
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* ==================== MODAL NOVO / EDITAR CLIENTE ==================== */}
-      {modalCliente && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-4">
-          <form
-            onSubmit={salvarCliente}
-            className={`w-full max-w-md rounded-3xl border p-5 shadow-2xl space-y-3 max-h-[90vh] overflow-y-auto ${bgCard}`}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-base">
-                {clienteEditandoId ? 'Editar Cliente' : 'Novo Cliente'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setModalCliente(false)}
-                className="p-1.5 rounded-lg hover:bg-slate-500/10 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <input
-              type="text"
-              required
-              placeholder="Nome do cliente"
-              value={novoCliente.nome}
-              onChange={(e) => setNovoCliente((p) => ({ ...p, nome: e.target.value }))}
-              className={inputClass}
-            />
-
-            <input
-              type="tel"
-              required
-              placeholder="WhatsApp (ex: 62999998888)"
-              value={novoCliente.telefone_whatsapp}
-              onChange={(e) =>
-                setNovoCliente((p) => ({ ...p, telefone_whatsapp: e.target.value }))
-              }
-              className={inputClass}
-            />
-
-            <div className="grid grid-cols-3 gap-2">
-              <input
-                type="text"
-                required
-                placeholder="Rua"
-                value={novoCliente.rua}
-                onChange={(e) => setNovoCliente((p) => ({ ...p, rua: e.target.value }))}
-                className={`${inputClass} col-span-2`}
-              />
-              <input
-                type="text"
-                required
-                placeholder="Nº"
-                value={novoCliente.numero}
-                onChange={(e) => setNovoCliente((p) => ({ ...p, numero: e.target.value }))}
-                className={inputClass}
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                type="text"
-                required
-                placeholder="Bairro"
-                value={novoCliente.bairro}
-                onChange={(e) => setNovoCliente((p) => ({ ...p, bairro: e.target.value }))}
-                className={inputClass}
-              />
-              <input
-                type="text"
-                required
-                placeholder="Cidade"
-                value={novoCliente.cidade}
-                onChange={(e) => setNovoCliente((p) => ({ ...p, cidade: e.target.value }))}
-                className={inputClass}
-              />
-            </div>
-
-            <button
-              type="button"
-              onClick={capturarGPSAtual}
-              className="w-full py-2 rounded-xl bg-sky-500/15 text-sky-500 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Crosshair className="w-4 h-4" />
-              {novoCliente.latitude
-                ? `GPS Capturado (${novoCliente.latitude}, ${novoCliente.longitude})`
-                : 'Capturar Localização GPS Atual'}
-            </button>
-
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                type="text"
-                placeholder="Marca do Ar (ex: LG)"
-                value={novoCliente.marca_aparelho}
-                onChange={(e) =>
-                  setNovoCliente((p) => ({ ...p, marca_aparelho: e.target.value }))
-                }
-                className={inputClass}
-              />
-              <input
-                type="text"
-                placeholder="BTUs (ex: 12.000 BTUs)"
-                value={novoCliente.btus_aparelho}
-                onChange={(e) =>
-                  setNovoCliente((p) => ({ ...p, btus_aparelho: e.target.value }))
-                }
-                className={inputClass}
-              />
-            </div>
-
-            <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setModalCliente(false)}
-                className={`flex-1 py-2.5 rounded-xl border text-xs font-bold cursor-pointer ${
-                  darkMode ? 'border-slate-700' : 'border-slate-200'
-                }`}
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                className="flex-1 py-2.5 rounded-xl bg-[#1D4ED8] hover:bg-[#1E3A8A] text-white text-xs font-bold cursor-pointer"
-              >
-                Salvar Cliente
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* ==================== BARRA DE NAVEGAÇÃO INFERIOR ==================== */}
       <nav
-        className={`fixed bottom-0 inset-x-0 border-t px-2 py-2 z-30 ${
-          darkMode
-            ? 'bg-slate-900/95 border-slate-800'
-            : 'bg-white/95 border-[#E2E8F0]'
-        } backdrop-blur`}
+        className={`fixed inset-x-0 bottom-0 z-20 border-t ${
+          temaEscuro ? 'border-slate-800 bg-slate-950/95' : 'border-slate-200 bg-white/95'
+        }`}
       >
-        <div className="max-w-xl mx-auto flex items-center justify-around">
+        <div className="mx-auto grid max-w-5xl grid-cols-5">
           <button
             type="button"
             onClick={() => setAba('agenda')}
-            className={`flex flex-col items-center gap-1 px-3 py-1 rounded-xl text-[11px] font-bold cursor-pointer ${
-              aba === 'agenda' ? 'text-[#1D4ED8] dark:text-sky-400' : textMuted
+            className={`flex flex-col items-center justify-center py-2.5 text-[11px] font-semibold ${
+              aba === 'agenda' ? 'text-blue-600 dark:text-blue-400' : 'opacity-65'
             }`}
           >
-            <Calendar className="w-5 h-5" />
+            <Calendar className="mb-0.5 h-4 w-4" />
             Agenda
           </button>
 
           <button
             type="button"
             onClick={() => setAba('clientes')}
-            className={`flex flex-col items-center gap-1 px-3 py-1 rounded-xl text-[11px] font-bold cursor-pointer ${
-              aba === 'clientes' ? 'text-[#1D4ED8] dark:text-sky-400' : textMuted
+            className={`flex flex-col items-center justify-center py-2.5 text-[11px] font-semibold ${
+              aba === 'clientes' ? 'text-blue-600 dark:text-blue-400' : 'opacity-65'
             }`}
           >
-            <Users className="w-5 h-5" />
+            <Users className="mb-0.5 h-4 w-4" />
             Clientes
           </button>
 
           <button
             type="button"
-            onClick={() => setAba('financeiro')}
-            className={`flex flex-col items-center gap-1 px-3 py-1 rounded-xl text-[11px] font-bold cursor-pointer ${
-              aba === 'financeiro' ? 'text-[#1D4ED8] dark:text-sky-400' : textMuted
+            onClick={() => setAba('contratos')}
+            className={`flex flex-col items-center justify-center py-2.5 text-[11px] font-semibold ${
+              aba === 'contratos' ? 'text-blue-600 dark:text-blue-400' : 'opacity-65'
             }`}
           >
-            <DollarSign className="w-5 h-5" />
-            Financeiro
+            <FileText className="mb-0.5 h-4 w-4" />
+            Contratos
           </button>
 
-          {isGestor && (
-            <>
-              <button
-                type="button"
-                onClick={() => setAba('valores')}
-                className={`flex flex-col items-center gap-1 px-3 py-1 rounded-xl text-[11px] font-bold cursor-pointer ${
-                  aba === 'valores' ? 'text-[#1D4ED8] dark:text-sky-400' : textMuted
-                }`}
-              >
-                <Wrench className="w-5 h-5" />
-                Valores
-              </button>
+          <button
+            type="button"
+            onClick={() => setAba('preventiva')}
+            className={`relative flex flex-col items-center justify-center py-2.5 text-[11px] font-semibold ${
+              aba === 'preventiva' ? 'text-blue-600 dark:text-blue-400' : 'opacity-65'
+            }`}
+          >
+            <ShieldCheck className="mb-0.5 h-4 w-4" />
+            Preventiva
+            {preventivasPendentes.length > 0 && (
+              <span className="absolute right-2 top-1.5 rounded-full bg-red-600 px-1.5 py-0.2 text-[10px] font-bold text-white">
+                {preventivasPendentes.length}
+              </span>
+            )}
+          </button>
 
-              <button
-                type="button"
-                onClick={() => setAba('equipe')}
-                className={`flex flex-col items-center gap-1 px-3 py-1 rounded-xl text-[11px] font-bold cursor-pointer ${
-                  aba === 'equipe' ? 'text-[#1D4ED8] dark:text-sky-400' : textMuted
-                }`}
-              >
-                <UserPlus className="w-5 h-5" />
-                Equipe
-              </button>
-            </>
-          )}
+          <button
+            type="button"
+            onClick={() => setAba('financeiro')}
+            className={`flex flex-col items-center justify-center py-2.5 text-[11px] font-semibold ${
+              aba === 'financeiro' ? 'text-blue-600 dark:text-blue-400' : 'opacity-65'
+            }`}
+          >
+            <DollarSign className="mb-0.5 h-4 w-4" />
+            Financeiro
+          </button>
         </div>
       </nav>
+
+      {modalCliente && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4">
+          <div
+            className={`max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border p-5 ${classeCard}`}
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-base font-bold">
+                {clienteEditandoId ? 'Editar Cliente' : 'Novo Cliente'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setModalCliente(false)}
+                className="rounded-lg p-1 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={salvarCliente} className="space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Nome *</label>
+                <input
+                  type="text"
+                  required
+                  value={formCliente.nome}
+                  onChange={(e) => setFormCliente({ ...formCliente, nome: e.target.value })}
+                  className={classeInput}
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold">WhatsApp / Telefone *</label>
+                <input
+                  type="text"
+                  required
+                  value={formCliente.telefone_whatsapp}
+                  onChange={(e) =>
+                    setFormCliente({ ...formCliente, telefone_whatsapp: e.target.value })
+                  }
+                  placeholder="(62) 99999-9999"
+                  className={classeInput}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-semibold">Rua *</label>
+                  <input
+                    type="text"
+                    required
+                    value={formCliente.rua}
+                    onChange={(e) => setFormCliente({ ...formCliente, rua: e.target.value })}
+                    className={classeInput}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">Número *</label>
+                  <input
+                    type="text"
+                    required
+                    value={formCliente.numero}
+                    onChange={(e) => setFormCliente({ ...formCliente, numero: e.target.value })}
+                    className={classeInput}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">Bairro *</label>
+                  <input
+                    type="text"
+                    required
+                    value={formCliente.bairro}
+                    onChange={(e) => setFormCliente({ ...formCliente, bairro: e.target.value })}
+                    className={classeInput}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">Cidade *</label>
+                  <input
+                    type="text"
+                    required
+                    value={formCliente.cidade}
+                    onChange={(e) => setFormCliente({ ...formCliente, cidade: e.target.value })}
+                    className={classeInput}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">UF *</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={2}
+                    value={formCliente.estado}
+                    onChange={(e) =>
+                      setFormCliente({ ...formCliente, estado: e.target.value.toUpperCase() })
+                    }
+                    className={classeInput}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Observações</label>
+                <textarea
+                  rows={2}
+                  value={formCliente.observacoes}
+                  onChange={(e) => setFormCliente({ ...formCliente, observacoes: e.target.value })}
+                  className={classeInput}
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setModalCliente(false)}
+                  className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-semibold dark:border-slate-700"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={salvando}
+                  className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                >
+                  {salvando ? 'Salvando...' : 'Salvar'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {modalServico && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4">
+          <div
+            className={`max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border p-5 ${classeCard}`}
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-base font-bold">
+                {servicoEditandoId ? 'Editar Serviço' : 'Novo Serviço'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setModalServico(false)}
+                className="rounded-lg p-1 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={salvarServico} className="space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Cliente *</label>
+                <select
+                  required
+                  value={formServico.cliente_id}
+                  onChange={(e) =>
+                    setFormServico({ ...formServico, cliente_id: e.target.value })
+                  }
+                  className={classeInput}
+                >
+                  <option value="">Selecione um cliente</option>
+                  {clientes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.nome} ({c.telefone_whatsapp})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="min-w-0">
+                  <label className="mb-1 block text-xs font-semibold">Data *</label>
+                  <input
+                    type="date"
+                    required
+                    value={formServico.data_agendamento}
+                    onChange={(e) =>
+                      setFormServico({ ...formServico, data_agendamento: e.target.value })
+                    }
+                    className={classeInput}
+                  />
+                </div>
+                <div className="min-w-0">
+                  <label className="mb-1 block text-xs font-semibold">Horário *</label>
+                  <input
+                    type="time"
+                    required
+                    value={formServico.hora_agendamento}
+                    onChange={(e) =>
+                      setFormServico({ ...formServico, hora_agendamento: e.target.value })
+                    }
+                    className={classeInput}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="min-w-0">
+                  <label className="mb-1 block text-xs font-semibold">Tipo de Serviço *</label>
+                  <select
+                    value={formServico.tipo_servico}
+                    onChange={(e) => {
+                      const novoTipo = e.target.value;
+                      setFormServico((prev) => ({
+                        ...prev,
+                        tipo_servico: novoTipo,
+                        valor: servicoEditandoId ? prev.valor : obterValorPadraoTipo(novoTipo),
+                      }));
+                    }}
+                    className={classeInput}
+                  >
+                    {tiposServicoDisponiveis.map((tipo) => (
+                      <option key={tipo} value={tipo}>
+                        {tipo}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="min-w-0">
+                  <label className="mb-1 block text-xs font-semibold">Valor (R$) *</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    required
+                    value={formServico.valor}
+                    onChange={(e) => setFormServico({ ...formServico, valor: e.target.value })}
+                    className={classeInput}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Descrição / Observação</label>
+                <textarea
+                  rows={2}
+                  value={formServico.descricao}
+                  onChange={(e) => setFormServico({ ...formServico, descricao: e.target.value })}
+                  className={classeInput}
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setModalServico(false)}
+                  className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-semibold dark:border-slate-700"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={salvando}
+                  className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                >
+                  {salvando ? 'Salvando...' : 'Salvar Serviço'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {modalContrato && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4">
+          <div
+            className={`max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border p-5 ${classeCard}`}
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-base font-bold">Novo Contrato</h2>
+              <button
+                type="button"
+                onClick={() => setModalContrato(false)}
+                className="rounded-lg p-1 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={salvarContrato} className="space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Cliente *</label>
+                <select
+                  required
+                  value={formContrato.cliente_id}
+                  onChange={(e) => atualizarCampoContrato('cliente_id', e.target.value)}
+                  className={classeInput}
+                >
+                  <option value="">Selecione um cliente</option>
+                  {clientes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.nome} • {c.telefone_whatsapp}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="min-w-0">
+                  <label className="mb-1 block text-xs font-semibold">Periodicidade *</label>
+                  <select
+                    value={formContrato.periodicidade}
+                    onChange={(e) => atualizarCampoContrato('periodicidade', e.target.value)}
+                    className={classeInput}
+                  >
+                    <option value="mensal">Mensal</option>
+                    <option value="trimestral">Trimestral</option>
+                    <option value="semestral">Semestral</option>
+                    <option value="anual">Anual</option>
+                  </select>
+                </div>
+
+                <div className="min-w-0">
+                  <label className="mb-1 block text-xs font-semibold">Status *</label>
+                  <select
+                    value={formContrato.status}
+                    onChange={(e) =>
+                      atualizarCampoContrato('status', e.target.value as StatusContrato)
+                    }
+                    className={classeInput}
+                  >
+                    <option value="ativo">Ativo</option>
+                    <option value="vencido">Vencido</option>
+                    <option value="encerrado">Encerrado</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="min-w-0">
+                  <label className="mb-1 block text-xs font-semibold">Data de Início *</label>
+                  <input
+                    type="date"
+                    required
+                    value={formContrato.data_inicio}
+                    onChange={(e) => atualizarCampoContrato('data_inicio', e.target.value)}
+                    className={classeInput}
+                  />
+                </div>
+
+                <div className="min-w-0">
+                  <label className="mb-1 block text-xs font-semibold">Data de Renovação *</label>
+                  <input
+                    type="date"
+                    required
+                    value={formContrato.data_renovacao}
+                    onChange={(e) => atualizarCampoContrato('data_renovacao', e.target.value)}
+                    className={classeInput}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="min-w-0">
+                  <label className="mb-1 block text-xs font-semibold">
+                    Próxima Execução (Automática)
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={formContrato.proxima_execucao}
+                    onChange={(e) => atualizarCampoContrato('proxima_execucao', e.target.value)}
+                    className={classeInput}
+                  />
+                </div>
+
+                <div className="min-w-0">
+                  <label className="mb-1 block text-xs font-semibold">Valor Recorrente (R$)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={formContrato.valor_recorrente}
+                    onChange={(e) =>
+                      atualizarCampoContrato('valor_recorrente', e.target.value)
+                    }
+                    className={classeInput}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Observações</label>
+                <textarea
+                  rows={2}
+                  value={formContrato.observacoes}
+                  onChange={(e) => atualizarCampoContrato('observacoes', e.target.value)}
+                  className={classeInput}
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setModalContrato(false)}
+                  className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-semibold dark:border-slate-700"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={salvando}
+                  className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                >
+                  {salvando ? 'Salvando...' : 'Criar Contrato'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {contratoParaExcluir && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className={`w-full max-w-sm rounded-2xl border p-5 ${classeCard}`}>
+            <h3 className="text-base font-bold">Excluir Contrato?</h3>
+            <p className="mt-2 text-xs opacity-75">
+              Deseja realmente remover o contrato de{' '}
+              <strong>{contratoParaExcluir.clientes?.nome || 'Cliente'}</strong>? Essa ação também
+              removerá os ciclos preventivos vinculados.
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setContratoParaExcluir(null)}
+                className="rounded-xl border border-slate-300 px-3.5 py-2 text-xs font-semibold dark:border-slate-700"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={salvando}
+                onClick={confirmarExclusaoContrato}
+                className="rounded-xl bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+              >
+                {salvando ? 'Excluindo...' : 'Confirmar Exclusão'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
