@@ -9,7 +9,12 @@ export type TipoServicoHVAC =
   | string;
 
 export type PeriodicidadeContrato = 'mensal' | 'bimestral' | 'trimestral' | 'semestral' | 'anual';
-export type PeriodicidadePreventivaServico = 'nenhuma' | 'bimestral' | 'trimestral' | 'semestral' | 'anual';
+export type PeriodicidadePreventivaServico =
+  | 'nenhuma'
+  | 'bimestral'
+  | 'trimestral'
+  | 'semestral'
+  | 'anual';
 export type StatusContrato = 'ativo' | 'vencido' | 'encerrado';
 export type StatusManutencaoPreventiva = 'pendente' | 'realizada' | 'cancelada';
 export type StatusEnvioWhatsApp = 'pendente' | 'enviado' | 'falhou';
@@ -130,6 +135,7 @@ export interface ManutencaoPreventiva {
   cliente_id: string;
   data_prevista: string;
   data_conclusao: string | null;
+  intervalo_meses?: number;
   status: StatusManutencaoPreventiva;
   periodicidade?: PeriodicidadeContrato | null;
   observacoes: string | null;

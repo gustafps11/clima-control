@@ -14,16 +14,22 @@ import {
   Clock,
   Crosshair,
   TrendingUp,
-  Bell,
+  Search,
+  Edit3,
+  Trash2,
   FileText,
   ShieldAlert,
   Send,
-  Trash2,
-  Edit3,
+  Bell,
+  Sun,
+  Moon,
   Eye,
   EyeOff,
+  Tag,
   UserPlus,
-  Sliders,
+  Check,
+  X,
+  MessageCircle,
 } from 'lucide-react';
 import { RealtimePostgresChangesPayload } from '@supabase/supabase-js';
 import { supabase, createEphemeralAuthClient } from '../../shared/supabaseClient';
@@ -35,13 +41,12 @@ import {
   Cliente,
   Servico,
   TipoServicoHVAC,
+  Contrato,
   PeriodicidadeContrato,
   PeriodicidadePreventivaServico,
   StatusContrato,
-  Contrato,
   ManutencaoPreventiva,
   LogWhatsAppPreventiva,
-  AbasTecnicoConfig,
   PerfilUsuario,
 } from '../../shared/types';
 
@@ -52,19 +57,12 @@ type AbaMobile =
   | 'contratos'
   | 'financeiro'
   | 'valores'
-  | 'funcionarios';
+  | 'equipe';
 
 type FiltroPeriodo = 'hoje' | 'semana' | 'mes' | 'personalizado';
+type FiltroStatusAgenda = 'todos' | 'pendentes' | 'feitos';
 
-const ABAS_TECNICO_DEFAULT: AbasTecnicoConfig = {
-  agenda: true,
-  clientes: true,
-  preventiva: false,
-  contratos: false,
-  financeiro: false,
-};
-
-const PRECOS_PADRAO_DEFAULT: Record<string, { ativo: boolean; valor_padrao: number }> = {
+const PRECOS_PADRAO_INICIAIS: Record<string, { ativo: boolean; valor_padrao: number }> = {
   Limpeza: { ativo: true, valor_padrao: 250 },
   Instalacao: { ativo: true, valor_padrao: 650 },
   Manutencao: { ativo: true, valor_padrao: 200 },
@@ -72,68 +70,120 @@ const PRECOS_PADRAO_DEFAULT: Record<string, { ativo: boolean; valor_padrao: numb
   Reparo: { ativo: true, valor_padrao: 180 },
 };
 
+const MESES_POR_PERIODICIDADE: Record<PeriodicidadeContrato, number> = {
+  mensal: 1,
+  bimestral: 2,
+  trimestral: 3,
+  semestral: 6,
+  anual: 12,
+};
+
+const LABEL_PERIODICIDADE: Record<string, string> = {
+  nenhuma: 'Sem preventiva',
+  mensal: 'Mensal (1 mês)',
+  bimestral: 'Bimestral (2 meses)',
+  trimestral: 'Trimestral (3 meses)',
+  semestral: 'Semestral (6 meses)',
+  anual: 'Anual (12 meses)',
+};
+
 function formatarMoeda(valor: number): string {
   return valor.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 }
 
 function formatarDataBR(dataISO: string): string {
-  if (!dataISO) return '—';
-  const partes = dataISO.split('T')[0].split('-');
-  if (partes.length !== 3) return dataISO;
-  return partes[2] + '/' + partes[1] + '/' + partes[0];
+  if (!dataISO) return '';
+  const partes = dataISO.split('-');
+  return partes.length === 3 ? `${partes[2]}/${partes[1]}/${partes[0]}` : dataISO;
 }
 
-function adicionarMesesISO(
+function adicionarMesesISO(dataBaseISO: string, meses: number): string {
+  const [anoStr, mesStr, diaStr] = dataBaseISO.split('-');
+  const ano = Number(anoStr);
+  const mes = Number(mesStr) - 1;
+  const dia = Number(diaStr);
+  const dt = new Date(Date.UTC(ano, mes + meses, 1, 12, 0, 0));
+  const ultimoDiaMes = new Date(
+    Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 0, 12, 0, 0)
+  ).getUTCDate();
+  dt.setUTCDate(Math.min(dia, ultimoDiaMes));
+  return dt.toISOString().split('T')[0];
+}
+
+function calcularProximaData(
   dataBaseISO: string,
-  periodicidade: PeriodicidadeContrato | PeriodicidadePreventivaServico
+  periodicidade: PeriodicidadeContrato
 ): string {
-  const mesesMap: Record<string, number> = {
-    mensal: 1,
-    bimestral: 2,
-    trimestral: 3,
-    semestral: 6,
-    anual: 12,
-  };
-  const meses = mesesMap[periodicidade] || 3;
-  const base = dataBaseISO ? new Date(dataBaseISO + 'T12:00:00') : new Date();
-  base.setMonth(base.getMonth() + meses);
-  return base.toISOString().split('T')[0];
+  const meses = MESES_POR_PERIODICIDADE[periodicidade] || 3;
+  return adicionarMesesISO(dataBaseISO, meses);
 }
 
-function labelPeriodicidade(p?: string | null): string {
-  const mapa: Record<string, string> = {
-    nenhuma: 'Sem preventiva',
-    mensal: 'Mensal (1 mês)',
-    bimestral: 'Bimestral (2 meses)',
-    trimestral: 'Trimestral (3 meses)',
-    semestral: 'Semestral (6 meses)',
-    anual: 'Anual (12 meses)',
-  };
-  return (p && mapa[p]) || 'Trimestral (3 meses)';
+function normalizarWhatsAppUrl(telefone: string, texto?: string): string {
+  const digitos = (telefone || '').replace(/\D/g, '');
+  const comDDI = digitos.startsWith('55') && digitos.length >= 12 ? digitos : `55${digitos}`;
+  const msg = texto ? `?text=${encodeURIComponent(texto)}` : '';
+  return `https://wa.me/${comDDI}${msg}`;
 }
 
 function gerarLinksNavegacao(cliente: Cliente) {
   const enderecoTexto = encodeURIComponent(
-    cliente.rua +
-      ', ' +
-      cliente.numero +
-      ' - ' +
-      cliente.bairro +
-      ', ' +
-      cliente.cidade +
-      ' - ' +
-      cliente.estado
+    `${cliente.rua}, ${cliente.numero} - ${cliente.bairro}, ${cliente.cidade} - ${cliente.estado}`
   );
   const queryCoord =
     cliente.latitude && cliente.longitude
-      ? cliente.latitude + ',' + cliente.longitude
+      ? `${cliente.latitude},${cliente.longitude}`
       : enderecoTexto;
 
   return {
     googleMaps:
-      cliente.link_maps || 'https://www.google.com/maps/search/?api=1&query=' + queryCoord,
-    waze: 'https://waze.com/ul?q=' + queryCoord + '&navigate=yes',
+      cliente.link_maps || `https://www.google.com/maps/search/?api=1&query=${queryCoord}`,
+    waze: `https://waze.com/ul?q=${queryCoord}&navigate=yes`,
   };
+}
+
+function FundoFlocosNeve({ corFloco = '#BAE6FD' }: { corFloco?: string }) {
+  const flocos = [
+    { x: '7%', y: '14%', size: 20, opacity: 0.28 },
+    { x: '19%', y: '68%', size: 15, opacity: 0.22 },
+    { x: '34%', y: '24%', size: 22, opacity: 0.2 },
+    { x: '51%', y: '72%', size: 16, opacity: 0.25 },
+    { x: '66%', y: '20%', size: 24, opacity: 0.22 },
+    { x: '81%', y: '64%', size: 18, opacity: 0.26 },
+    { x: '91%', y: '28%', size: 16, opacity: 0.24 },
+  ];
+
+  return (
+    <div
+      className="pointer-events-none absolute inset-0 overflow-hidden select-none"
+      aria-hidden="true"
+    >
+      {flocos.map((f, idx) => (
+        <svg
+          key={idx}
+          style={{
+            left: f.x,
+            top: f.y,
+            width: f.size,
+            height: f.size,
+            opacity: f.opacity,
+            color: corFloco,
+          }}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          className="absolute"
+        >
+          <line x1="12" y1="2" x2="12" y2="22" />
+          <line x1="3.34" y1="7" x2="20.66" y2="17" />
+          <line x1="20.66" y1="7" x2="3.34" y2="17" />
+          <polyline points="9,5 12,8 15,5" />
+          <polyline points="9,19 12,16 15,19" />
+        </svg>
+      ))}
+    </div>
+  );
 }
 
 export default function MobileFieldApp() {
@@ -141,29 +191,48 @@ export default function MobileFieldApp() {
   const [empresa, setEmpresa] = useState<Empresa | null>(null);
   const [config, setConfig] = useState<ConfiguracaoAmbiente | null>(null);
 
-  const [email, setEmail] = useState('lucas@polarisclima.com.br');
-  const [senha, setSenha] = useState('Senha@123');
+  // Login
+  const [email, setEmail] = useState('');
+  const [senha, setSenha] = useState('');
   const [mostrarSenha, setMostrarSenha] = useState(false);
+  const [manterConectado, setManterConectado] = useState(true);
   const [erroAuth, setErroAuth] = useState('');
   const [carregando, setCarregando] = useState(true);
 
+  // Modo Escuro (persistido)
+  const [modoEscuro, setModoEscuro] = useState<boolean>(() => {
+    return localStorage.getItem('climacontrol_modo_escuro') === 'true';
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', modoEscuro);
+    localStorage.setItem('climacontrol_modo_escuro', String(modoEscuro));
+  }, [modoEscuro]);
+
+  // Navegação e Dados
   const [aba, setAba] = useState<AbaMobile>('agenda');
   const [clientes, setClientes] = useState<Cliente[]>([]);
   const [servicos, setServicos] = useState<Servico[]>([]);
   const [tecnicos, setTecnicos] = useState<Usuario[]>([]);
   const [contratos, setContratos] = useState<Contrato[]>([]);
   const [preventivas, setPreventivas] = useState<ManutencaoPreventiva[]>([]);
-  const [logsWhatsapp, setLogsWhatsapp] = useState<LogWhatsAppPreventiva[]>([]);
+  const [logsWhatsApp, setLogsWhatsApp] = useState<LogWhatsAppPreventiva[]>([]);
 
-  // Filtros da Agenda e Financeiro
+  // Filtros da Agenda
   const hojeISO = new Date().toISOString().split('T')[0];
   const [dataFiltroAgenda, setDataFiltroAgenda] = useState<string>(hojeISO);
-  const [exibirTodosServicos, setExibirTodosServicos] = useState<boolean>(false);
+  const [verTodosAgenda, setVerTodosAgenda] = useState<boolean>(false);
+  const [filtroStatusAgenda, setFiltroStatusAgenda] = useState<FiltroStatusAgenda>('todos');
+  const [buscaAgenda, setBuscaAgenda] = useState<string>('');
+  const [mostrarBuscaAgenda, setMostrarBuscaAgenda] = useState<boolean>(false);
+
+  // Filtros Clientes e Financeiro
+  const [buscaCliente, setBuscaCliente] = useState<string>('');
   const [filtroPeriodo, setFiltroPeriodo] = useState<FiltroPeriodo>('mes');
   const [dataInicioCustom, setDataInicioCustom] = useState<string>(hojeISO);
   const [dataFimCustom, setDataFimCustom] = useState<string>(hojeISO);
 
-  // Modal Novo / Editar Cliente
+  // Modal Cliente (Novo / Editar)
   const [modalCliente, setModalCliente] = useState(false);
   const [clienteEditandoId, setClienteEditandoId] = useState<string | null>(null);
   const [novoCliente, setNovoCliente] = useState({
@@ -171,6 +240,7 @@ export default function MobileFieldApp() {
     telefone_whatsapp: '',
     observacoes: '',
     marca_aparelho: '',
+    modelo_aparelho: '',
     btus_aparelho: '12.000 BTUs',
     ambiente_aparelho: 'Sala',
     cep: '',
@@ -184,7 +254,7 @@ export default function MobileFieldApp() {
     longitude: null as number | null,
   });
 
-  // Modal Novo / Editar Serviço (Agenda)
+  // Modal Serviço (Novo / Editar)
   const [modalServico, setModalServico] = useState(false);
   const [servicoEditandoId, setServicoEditandoId] = useState<string | null>(null);
   const [novoServico, setNovoServico] = useState({
@@ -193,38 +263,43 @@ export default function MobileFieldApp() {
     data_agendamento: hojeISO,
     hora_agendamento: '09:00',
     tipo_servico: 'Limpeza' as TipoServicoHVAC,
-    periodicidade_preventiva: 'nenhuma' as PeriodicidadePreventivaServico,
+    periodicidade_preventiva: 'trimestral' as PeriodicidadePreventivaServico,
     descricao: '',
     valor: '250.00',
-    feito: false,
   });
 
-  // Modal Novo / Editar Contrato
+  // Modal Contrato (Novo / Editar) e Confirmação de Exclusão
   const [modalContrato, setModalContrato] = useState(false);
   const [contratoEditandoId, setContratoEditandoId] = useState<string | null>(null);
-  const [formContrato, setFormContrato] = useState({
+  const [contratoExcluirAlvo, setContratoExcluirAlvo] = useState<Contrato | null>(null);
+  const [novoContrato, setNovoContrato] = useState({
     cliente_id: '',
     periodicidade: 'trimestral' as PeriodicidadeContrato,
     data_inicio: hojeISO,
-    data_renovacao: adicionarMesesISO(hojeISO, 'anual'),
-    proxima_execucao: adicionarMesesISO(hojeISO, 'trimestral'),
+    data_renovacao: adicionarMesesISO(hojeISO, 12),
     valor_recorrente: '250.00',
-    dias_antecedencia_alerta: 3,
+    dias_antecedencia_alerta: '3',
     status: 'ativo' as StatusContrato,
     observacoes: '',
-    criar_proxima_execucao_agenda: true,
-    tecnico_id_execucao: '',
+    criar_proxima_execucao: true,
+    hora_primeira_execucao: '09:00',
   });
-  const [salvandoContrato, setSalvandoContrato] = useState(false);
-  const [enviandoWhatsId, setEnviandoWhatsId] = useState<string | null>(null);
+
+  // Preventiva: prazos editáveis por card e disparo WhatsApp
+  const [prazosPreventivaMeses, setPrazosPreventivaMeses] = useState<Record<string, number>>({});
+  const [datasPreventivaEdit, setDatasPreventivaEdit] = useState<Record<string, string>>({});
+  const [disparandoWhatsAppId, setDisparandoWhatsAppId] = useState<string | null>(null);
 
   // Aba Valores (Gestor)
-  const [precosEditando, setPrecosEditando] = useState<
+  const [precosEditaveis, setPrecosEditaveis] = useState<
     Record<string, { ativo: boolean; valor_padrao: number }>
-  >(PRECOS_PADRAO_DEFAULT);
+  >(PRECOS_PADRAO_INICIAIS);
+  const [novoTipoServicoNome, setNovoTipoServicoNome] = useState('');
+  const [novoTipoServicoValor, setNovoTipoServicoValor] = useState('');
   const [salvandoPrecos, setSalvandoPrecos] = useState(false);
 
-  // Aba Funcionários (Gestor)
+  // Aba Equipe (Gestor)
+  const [modalFuncionario, setModalFuncionario] = useState(false);
   const [novoFuncionario, setNovoFuncionario] = useState({
     nome: '',
     email: '',
@@ -238,19 +313,28 @@ export default function MobileFieldApp() {
     iniciarSessaoMobile();
   }, []);
 
-  // Sincronização Realtime
+  useEffect(() => {
+    if (config?.precos_servicos_padrao) {
+      setPrecosEditaveis({
+        ...PRECOS_PADRAO_INICIAIS,
+        ...config.precos_servicos_padrao,
+      });
+    }
+  }, [config?.precos_servicos_padrao]);
+
+  // Realtime HTTPS
   useEffect(() => {
     if (!empresa?.id) return;
 
     const channel = supabase
-      .channel('empresa-realtime-' + empresa.id)
+      .channel(`empresa-mobile-${empresa.id}`)
       .on(
         'postgres_changes',
         {
           event: '*',
           schema: 'public',
           table: 'servicos',
-          filter: 'empresa_id=eq.' + empresa.id,
+          filter: `empresa_id=eq.${empresa.id}`,
         },
         () => {
           carregarDadosOperacionais(empresa.id);
@@ -262,7 +346,7 @@ export default function MobileFieldApp() {
           event: '*',
           schema: 'public',
           table: 'manutencoes_preventivas',
-          filter: 'empresa_id=eq.' + empresa.id,
+          filter: `empresa_id=eq.${empresa.id}`,
         },
         () => {
           carregarDadosOperacionais(empresa.id);
@@ -274,13 +358,11 @@ export default function MobileFieldApp() {
           event: 'UPDATE',
           schema: 'public',
           table: 'configuracoes_ambiente',
-          filter: 'empresa_id=eq.' + empresa.id,
+          filter: `empresa_id=eq.${empresa.id}`,
         },
         (payload: RealtimePostgresChangesPayload<ConfiguracaoAmbiente>) => {
-          const novaCfg = payload.new as ConfiguracaoAmbiente;
-          setConfig(novaCfg);
-          if (novaCfg.precos_servicos_padrao) {
-            setPrecosEditando(novaCfg.precos_servicos_padrao);
+          if (payload.new && 'id' in payload.new) {
+            setConfig(payload.new as ConfiguracaoAmbiente);
           }
         }
       )
@@ -291,89 +373,27 @@ export default function MobileFieldApp() {
     };
   }, [empresa?.id]);
 
-  // Controle das abas permitidas conforme perfil e configuração do Super Admin
-  const abasPermitidas = useMemo<AbaMobile[]>(() => {
-    if (!usuario) return ['agenda', 'clientes'];
-
-    if (usuario.perfil === 'gestor' || usuario.perfil === 'super_admin') {
-      const lista: AbaMobile[] = ['agenda', 'clientes', 'preventiva', 'contratos'];
-      if (config?.modulo_financeiro_detalhado !== false) {
-        lista.push('financeiro');
-      }
-      lista.push('valores', 'funcionarios');
-      return lista;
-    }
-
-    // Perfil técnico: segue estritamente a configuração do Super Admin (padrão: apenas Agenda e Clientes)
-    const cfgTec: AbasTecnicoConfig = {
-      ...ABAS_TECNICO_DEFAULT,
-      ...(config?.abas_tecnico || {}),
-    };
-
-    const listaTec: AbaMobile[] = [];
-    if (cfgTec.agenda) listaTec.push('agenda');
-    if (cfgTec.clientes) listaTec.push('clientes');
-    if (cfgTec.preventiva) listaTec.push('preventiva');
-    if (cfgTec.contratos) listaTec.push('contratos');
-    if (cfgTec.financeiro && config?.modulo_financeiro_detalhado !== false) {
-      listaTec.push('financeiro');
-    }
-
-    return listaTec.length > 0 ? listaTec : ['agenda', 'clientes'];
-  }, [usuario, config]);
-
-  // Redireciona automaticamente caso a aba atual deixe de ser permitida
-  useEffect(() => {
-    if (abasPermitidas.length > 0 && !abasPermitidas.includes(aba)) {
-      setAba(abasPermitidas[0]);
-    }
-  }, [abasPermitidas, aba]);
-
   async function iniciarSessaoMobile() {
     setCarregando(true);
     const { data } = await supabase.auth.getSession();
     if (data.session?.user) {
-      await carregarPerfilEmpresa(data.session.user.id);
+      await carregarContextoEmpresa(data.session.user.id);
     }
     setCarregando(false);
   }
 
-  async function handleLogin(e: React.FormEvent) {
-    e.preventDefault();
-    setErroAuth('');
-    setCarregando(true);
-
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password: senha,
-    });
-
-    if (error || !data.user) {
-      setErroAuth('E-mail ou senha inválidos.');
-      setCarregando(false);
-      return;
-    }
-
-    await carregarPerfilEmpresa(data.user.id);
-    setCarregando(false);
-  }
-
-  async function carregarPerfilEmpresa(userId: string) {
+  async function carregarContextoEmpresa(userId: string) {
     const { data: usr } = await supabase
       .from('usuarios')
       .select('*, empresas(*)')
       .eq('id', userId)
       .single();
 
-    if (!usr || !usr.ativo || !usr.empresa_id || !usr.empresas?.ativo) {
+    if (!usr || !usr.empresa_id || !usr.ativo || !usr.empresas?.ativo) {
       await supabase.auth.signOut();
       setErroAuth('Usuário inativo ou empresa suspensa pelo administrador.');
-      setUsuario(null);
       return;
     }
-
-    setUsuario(usr);
-    setEmpresa(usr.empresas);
 
     const { data: cfg } = await supabase
       .from('configuracoes_ambiente')
@@ -381,22 +401,23 @@ export default function MobileFieldApp() {
       .eq('empresa_id', usr.empresa_id)
       .single();
 
-    if (cfg) {
-      setConfig(cfg);
-      if (cfg.precos_servicos_padrao) {
-        setPrecosEditando(cfg.precos_servicos_padrao);
-      }
-    }
-
+    setUsuario(usr);
+    setEmpresa(usr.empresas);
+    setConfig(cfg);
+    setNovoServico((prev) => ({ ...prev, tecnico_id: usr.id }));
     await carregarDadosOperacionais(usr.empresa_id);
   }
 
   async function carregarDadosOperacionais(empresaId: string) {
-    const [resCli, resSrv, resTec, resCtr, resPrev, resLogs] = await Promise.all([
-      supabase.from('clientes').select('*').eq('empresa_id', empresaId).order('nome'),
+    const [resCli, resSrv, resTec, resCon, resPrev, resLogs] = await Promise.all([
+      supabase
+        .from('clientes')
+        .select('*')
+        .eq('empresa_id', empresaId)
+        .order('nome', { ascending: true }),
       supabase
         .from('servicos')
-        .select('*, clientes(*), tecnico:usuarios!servicos_tecnico_id_fkey(id, nome)')
+        .select('*, clientes(*), tecnico:usuarios!tecnico_id(id, nome)')
         .eq('empresa_id', empresaId)
         .order('data_agendamento', { ascending: true })
         .order('hora_agendamento', { ascending: true }),
@@ -404,8 +425,7 @@ export default function MobileFieldApp() {
         .from('usuarios')
         .select('*')
         .eq('empresa_id', empresaId)
-        .eq('ativo', true)
-        .order('nome'),
+        .order('nome', { ascending: true }),
       supabase
         .from('contratos')
         .select('*, clientes(*)')
@@ -421,76 +441,241 @@ export default function MobileFieldApp() {
         .select('*')
         .eq('empresa_id', empresaId)
         .order('criado_em', { ascending: false })
-        .limit(50),
+        .limit(100),
     ]);
 
     if (resCli.data) setClientes(resCli.data);
     if (resSrv.data) setServicos(resSrv.data);
     if (resTec.data) setTecnicos(resTec.data);
-    if (resCtr.data) setContratos(resCtr.data);
+    if (resCon.data) setContratos(resCon.data);
     if (resPrev.data) setPreventivas(resPrev.data);
-    if (resLogs.data) setLogsWhatsapp(resLogs.data);
+    if (resLogs.data) setLogsWhatsApp(resLogs.data);
   }
 
-  // Gera registro na aba Preventiva quando um serviço com periodicidade preventiva é concluído
-  async function gerarPreventivaAoConcluirServico(servico: Servico) {
-    if (!empresa?.id) return;
-    const periodicidade = servico.periodicidade_preventiva;
-    if (!periodicidade || periodicidade === 'nenhuma') return;
+  async function handleLoginMobile(e: React.FormEvent) {
+    e.preventDefault();
+    setErroAuth('');
+    setCarregando(true);
 
-    const { data: existente } = await supabase
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password: senha,
+    });
+
+    if (error || !data.user) {
+      setErroAuth('E-mail ou senha incorretos.');
+      setCarregando(false);
+      return;
+    }
+
+    await carregarContextoEmpresa(data.user.id);
+    setCarregando(false);
+  }
+
+  // Abas visíveis conforme perfil (Técnico vê apenas Agenda e Clientes por padrão, ou o que Super Admin liberar)
+  const abasDisponiveis = useMemo(() => {
+    const isGestor = usuario?.perfil === 'gestor';
+    const permTec = config?.abas_tecnico || {
+      agenda: true,
+      clientes: true,
+      preventiva: false,
+      contratos: false,
+      financeiro: false,
+    };
+
+    const lista: Array<{ id: AbaMobile; label: string; icon: React.ReactNode; badge?: number }> = [];
+
+    if (isGestor || permTec.agenda !== false) {
+      lista.push({ id: 'agenda', label: 'Agenda', icon: <Calendar className="w-5 h-5" /> });
+    }
+    if (isGestor || permTec.clientes !== false) {
+      lista.push({ id: 'clientes', label: 'Clientes', icon: <Users className="w-5 h-5" /> });
+    }
+
+    const pendentesUrgentes = preventivas.filter(
+      (p) => p.status === 'pendente' && p.data_prevista <= hojeISO
+    ).length;
+
+    if (isGestor || permTec.preventiva) {
+      lista.push({
+        id: 'preventiva',
+        label: 'Preventiva',
+        icon: <Bell className="w-5 h-5" />,
+        badge: pendentesUrgentes > 0 ? pendentesUrgentes : undefined,
+      });
+    }
+    if (isGestor || permTec.contratos) {
+      lista.push({
+        id: 'contratos',
+        label: 'Contratos',
+        icon: <FileText className="w-5 h-5" />,
+      });
+    }
+    if ((isGestor || permTec.financeiro) && config?.modulo_financeiro_detalhado !== false) {
+      lista.push({
+        id: 'financeiro',
+        label: 'Financeiro',
+        icon: <DollarSign className="w-5 h-5" />,
+      });
+    }
+    if (isGestor) {
+      lista.push({ id: 'valores', label: 'Valores', icon: <Tag className="w-5 h-5" /> });
+      lista.push({ id: 'equipe', label: 'Equipe', icon: <UserPlus className="w-5 h-5" /> });
+    }
+
+    return lista;
+  }, [usuario?.perfil, config, preventivas, hojeISO]);
+
+  // Gerar registro na aba Preventiva SOMENTE quando o serviço for concluído
+  async function gerarPreventivaAoConcluirServico(servico: Servico) {
+    if (!empresa) return;
+    const freq = servico.periodicidade_preventiva;
+    const isLimpezaOuManutencao =
+      servico.tipo_servico === 'Limpeza' || servico.tipo_servico === 'Manutencao';
+
+    const periodicidadeEfetiva: PeriodicidadeContrato | null =
+      freq && freq !== 'nenhuma'
+        ? (freq as PeriodicidadeContrato)
+        : isLimpezaOuManutencao
+        ? 'trimestral'
+        : null;
+
+    if (!periodicidadeEfetiva) return;
+
+    // Evita duplicar preventiva para o mesmo serviço
+    const { data: jaExiste } = await supabase
       .from('manutencoes_preventivas')
       .select('id')
-      .eq('empresa_id', empresa.id)
       .eq('servico_origem_id', servico.id)
-      .eq('status', 'pendente')
-      .limit(1);
+      .maybeSingle();
 
-    if (existente && existente.length > 0) return;
+    if (jaExiste) return;
 
-    const dataProxima = adicionarMesesISO(hojeISO, periodicidade);
+    const meses = MESES_POR_PERIODICIDADE[periodicidadeEfetiva] || 3;
+    const dataBase = servico.data_agendamento || hojeISO;
+    const dataPrevista = adicionarMesesISO(dataBase, meses);
 
     await supabase.from('manutencoes_preventivas').insert({
       empresa_id: empresa.id,
       contrato_id: null,
       servico_origem_id: servico.id,
       cliente_id: servico.cliente_id,
-      data_prevista: dataProxima,
+      data_prevista: dataPrevista,
+      intervalo_meses: meses,
+      periodicidade: periodicidadeEfetiva,
       status: 'pendente',
-      periodicidade: periodicidade,
-      observacoes:
-        'Preventiva ' +
-        periodicidade +
-        ' gerada após conclusão de ' +
-        servico.tipo_servico +
-        ' em ' +
-        formatarDataBR(hojeISO),
+      observacoes: `Gerada após conclusão de ${servico.tipo_servico} (${LABEL_PERIODICIDADE[periodicidadeEfetiva]})`,
     });
   }
 
-  async function alternarStatusServico(servico: Servico) {
-    const novoFeito = !servico.feito;
+  async function alternarFeitoServico(servico: Servico) {
+    const novoStatus = !servico.feito;
+    const concluidoEm = novoStatus ? new Date().toISOString() : null;
+
+    setServicos((prev) =>
+      prev.map((s) =>
+        s.id === servico.id ? { ...s, feito: novoStatus, concluido_em: concluidoEm } : s
+      )
+    );
+
     const { error } = await supabase
       .from('servicos')
-      .update({
-        feito: novoFeito,
-        concluido_em: novoFeito ? new Date().toISOString() : null,
-      })
+      .update({ feito: novoStatus, concluido_em: concluidoEm })
       .eq('id', servico.id);
 
-    if (!error) {
-      if (novoFeito) {
-        await gerarPreventivaAoConcluirServico(servico);
-      }
-      if (empresa?.id) {
-        await carregarDadosOperacionais(empresa.id);
-      }
+    if (error) {
+      if (empresa) await carregarDadosOperacionais(empresa.id);
+      return;
+    }
+
+    if (novoStatus) {
+      await gerarPreventivaAoConcluirServico(servico);
+    }
+
+    if (empresa) {
+      await carregarDadosOperacionais(empresa.id);
     }
   }
 
-  function capturarGPSAtual() {
+  function abrirModalNovoServico() {
+    const tiposAtivos = Object.entries(precosEditaveis).filter(([, cfg]) => cfg.ativo);
+    const tipoInicial = tiposAtivos[0]?.[0] || 'Limpeza';
+    const valorInicial = tiposAtivos[0]?.[1]?.valor_padrao ?? 250;
+
+    setServicoEditandoId(null);
+    setNovoServico({
+      cliente_id: '',
+      tecnico_id: usuario?.id || '',
+      data_agendamento: dataFiltroAgenda || hojeISO,
+      hora_agendamento: '09:00',
+      tipo_servico: tipoInicial,
+      periodicidade_preventiva: 'trimestral',
+      descricao: '',
+      valor: valorInicial.toFixed(2),
+    });
+    setModalServico(true);
+  }
+
+  function abrirModalEditarServico(srv: Servico) {
+    setServicoEditandoId(srv.id);
+    setNovoServico({
+      cliente_id: srv.cliente_id,
+      tecnico_id: srv.tecnico_id || usuario?.id || '',
+      data_agendamento: srv.data_agendamento,
+      hora_agendamento: srv.hora_agendamento.slice(0, 5),
+      tipo_servico: srv.tipo_servico,
+      periodicidade_preventiva: srv.periodicidade_preventiva || 'nenhuma',
+      descricao: srv.descricao || '',
+      valor: Number(srv.valor).toFixed(2),
+    });
+    setModalServico(true);
+  }
+
+  async function salvarServico(e: React.FormEvent) {
+    e.preventDefault();
+    if (!empresa || !novoServico.cliente_id) return;
+
+    const payload = {
+      empresa_id: empresa.id,
+      cliente_id: novoServico.cliente_id,
+      tecnico_id: novoServico.tecnico_id || usuario?.id || null,
+      data_agendamento: novoServico.data_agendamento,
+      hora_agendamento: novoServico.hora_agendamento,
+      tipo_servico: novoServico.tipo_servico,
+      periodicidade_preventiva: novoServico.periodicidade_preventiva,
+      descricao: novoServico.descricao || null,
+      valor: parseFloat(novoServico.valor) || 0,
+    };
+
+    if (servicoEditandoId) {
+      const { error } = await supabase
+        .from('servicos')
+        .update(payload)
+        .eq('id', servicoEditandoId);
+      if (error) {
+        alert(`Erro ao atualizar serviço: ${error.message}`);
+        return;
+      }
+    } else {
+      const { error } = await supabase.from('servicos').insert({
+        ...payload,
+        feito: false,
+      });
+      if (error) {
+        alert(`Erro ao agendar serviço: ${error.message}`);
+        return;
+      }
+    }
+
+    setModalServico(false);
+    setServicoEditandoId(null);
+    await carregarDadosOperacionais(empresa.id);
+  }
+
+  // Clientes: Criar / Editar / CEP / GPS
+  function capturarGpsAtual() {
     if (!navigator.geolocation) {
-      alert('Geolocalização não suportada neste navegador.');
+      alert('Geolocalização não suportada neste aparelho.');
       return;
     }
     navigator.geolocation.getCurrentPosition(
@@ -501,8 +686,28 @@ export default function MobileFieldApp() {
           longitude: Number(pos.coords.longitude.toFixed(6)),
         }));
       },
-      () => alert('Não foi possível obter o GPS agora. Verifique a permissão de localização.')
+      () => alert('Permita o acesso à localização no navegador/celular.')
     );
+  }
+
+  async function buscarCepHTTPS(cep: string) {
+    const limpo = cep.replace(/\D/g, '');
+    if (limpo.length !== 8) return;
+    try {
+      const resp = await fetch(`https://viacep.com.br/ws/${limpo}/json/`);
+      const dados = await resp.json();
+      if (!dados.erro) {
+        setNovoCliente((prev) => ({
+          ...prev,
+          rua: dados.logradouro || prev.rua,
+          bairro: dados.bairro || prev.bairro,
+          cidade: dados.localidade || prev.cidade,
+          estado: dados.uf || prev.estado,
+        }));
+      }
+    } catch {
+      // Silencioso caso offline
+    }
   }
 
   function abrirModalNovoCliente() {
@@ -512,6 +717,7 @@ export default function MobileFieldApp() {
       telefone_whatsapp: '',
       observacoes: '',
       marca_aparelho: '',
+      modelo_aparelho: '',
       btus_aparelho: '12.000 BTUs',
       ambiente_aparelho: 'Sala',
       cep: '',
@@ -528,15 +734,16 @@ export default function MobileFieldApp() {
   }
 
   function abrirModalEditarCliente(cli: Cliente) {
-    const primeiroAp = cli.aparelhos_info?.[0];
+    const ap = cli.aparelhos_info?.[0];
     setClienteEditandoId(cli.id);
     setNovoCliente({
       nome: cli.nome,
       telefone_whatsapp: cli.telefone_whatsapp,
       observacoes: cli.observacoes || '',
-      marca_aparelho: primeiroAp?.marca || '',
-      btus_aparelho: primeiroAp?.btus || '12.000 BTUs',
-      ambiente_aparelho: primeiroAp?.ambiente || 'Sala',
+      marca_aparelho: ap?.marca || '',
+      modelo_aparelho: ap?.modelo || '',
+      btus_aparelho: ap?.btus || '12.000 BTUs',
+      ambiente_aparelho: ap?.ambiente || 'Sala',
       cep: cli.cep || '',
       rua: cli.rua,
       numero: cli.numero,
@@ -552,17 +759,23 @@ export default function MobileFieldApp() {
 
   async function salvarCliente(e: React.FormEvent) {
     e.preventDefault();
-    if (!empresa?.id) return;
+    if (!empresa) return;
 
     const aparelhos = novoCliente.marca_aparelho
       ? [
           {
             marca: novoCliente.marca_aparelho,
+            modelo: novoCliente.modelo_aparelho || undefined,
             btus: novoCliente.btus_aparelho,
             ambiente: novoCliente.ambiente_aparelho,
           },
         ]
       : [];
+
+    const linkMaps =
+      novoCliente.latitude && novoCliente.longitude
+        ? `https://www.google.com/maps/search/?api=1&query=${novoCliente.latitude},${novoCliente.longitude}`
+        : null;
 
     const payload = {
       empresa_id: empresa.id,
@@ -579,15 +792,24 @@ export default function MobileFieldApp() {
       estado: novoCliente.estado,
       latitude: novoCliente.latitude,
       longitude: novoCliente.longitude,
+      link_maps: linkMaps,
     };
 
-    const { error } = clienteEditandoId
-      ? await supabase.from('clientes').update(payload).eq('id', clienteEditandoId)
-      : await supabase.from('clientes').insert(payload);
-
-    if (error) {
-      alert('Erro ao salvar cliente: ' + error.message);
-      return;
+    if (clienteEditandoId) {
+      const { error } = await supabase
+        .from('clientes')
+        .update(payload)
+        .eq('id', clienteEditandoId);
+      if (error) {
+        alert(`Erro ao atualizar cliente: ${error.message}`);
+        return;
+      }
+    } else {
+      const { error } = await supabase.from('clientes').insert(payload);
+      if (error) {
+        alert(`Erro ao cadastrar cliente: ${error.message}`);
+        return;
+      }
     }
 
     setModalCliente(false);
@@ -595,258 +817,162 @@ export default function MobileFieldApp() {
     await carregarDadosOperacionais(empresa.id);
   }
 
-  function abrirModalNovoServico(clientePreSelecionado = '') {
-    const valorPadrao =
-      precosEditando['Limpeza']?.valor_padrao !== undefined
-        ? String(precosEditando['Limpeza'].valor_padrao.toFixed(2))
-        : '250.00';
-
-    setServicoEditandoId(null);
-    setNovoServico({
-      cliente_id: clientePreSelecionado,
-      tecnico_id: usuario?.perfil === 'tecnico' ? usuario.id : '',
-      data_agendamento: dataFiltroAgenda || hojeISO,
-      hora_agendamento: '09:00',
-      tipo_servico: 'Limpeza',
-      periodicidade_preventiva: 'nenhuma',
-      descricao: '',
-      valor: valorPadrao,
-      feito: false,
-    });
-    setModalServico(true);
-  }
-
-  function abrirModalEditarServico(srv: Servico) {
-    setServicoEditandoId(srv.id);
-    setNovoServico({
-      cliente_id: srv.cliente_id,
-      tecnico_id: srv.tecnico_id || '',
-      data_agendamento: srv.data_agendamento,
-      hora_agendamento: srv.hora_agendamento.slice(0, 5),
-      tipo_servico: srv.tipo_servico,
-      periodicidade_preventiva: srv.periodicidade_preventiva || 'nenhuma',
-      descricao: srv.descricao || '',
-      valor: String(Number(srv.valor).toFixed(2)),
-      feito: srv.feito,
-    });
-    setModalServico(true);
-  }
-
-  async function salvarServico(e: React.FormEvent) {
-    e.preventDefault();
-    if (!empresa?.id || !novoServico.cliente_id) return;
-
-    const payload = {
-      empresa_id: empresa.id,
-      cliente_id: novoServico.cliente_id,
-      tecnico_id: novoServico.tecnico_id || usuario?.id || null,
-      data_agendamento: novoServico.data_agendamento,
-      hora_agendamento: novoServico.hora_agendamento,
-      tipo_servico: novoServico.tipo_servico,
-      periodicidade_preventiva: novoServico.periodicidade_preventiva,
-      descricao: novoServico.descricao || null,
-      valor: Number(novoServico.valor) || 0,
-      feito: novoServico.feito,
-      concluido_em: novoServico.feito ? new Date().toISOString() : null,
-    };
-
-    if (servicoEditandoId) {
-      const { data: atualizado, error } = await supabase
-        .from('servicos')
-        .update(payload)
-        .eq('id', servicoEditandoId)
-        .select('*')
-        .single();
-
-      if (error) {
-        alert('Erro ao atualizar serviço: ' + error.message);
-        return;
-      }
-
-      if (atualizado && atualizado.feito) {
-        await gerarPreventivaAoConcluirServico(atualizado);
-      }
-    } else {
-      const { data: criado, error } = await supabase
-        .from('servicos')
-        .insert(payload)
-        .select('*')
-        .single();
-
-      if (error) {
-        alert('Erro ao agendar serviço: ' + error.message);
-        return;
-      }
-
-      // Só gera na preventiva se já foi criado como concluído
-      if (criado && criado.feito) {
-        await gerarPreventivaAoConcluirServico(criado);
-      }
-    }
-
-    setModalServico(false);
-    setServicoEditandoId(null);
-    await carregarDadosOperacionais(empresa.id);
-  }
-
+  // Contratos: Criar / Editar / Excluir
   function abrirModalNovoContrato() {
     setContratoEditandoId(null);
-    setFormContrato({
+    setNovoContrato({
       cliente_id: '',
       periodicidade: 'trimestral',
       data_inicio: hojeISO,
-      data_renovacao: adicionarMesesISO(hojeISO, 'anual'),
-      proxima_execucao: adicionarMesesISO(hojeISO, 'trimestral'),
+      data_renovacao: adicionarMesesISO(hojeISO, 12),
       valor_recorrente: '250.00',
-      dias_antecedencia_alerta: 3,
+      dias_antecedencia_alerta: '3',
       status: 'ativo',
       observacoes: '',
-      criar_proxima_execucao_agenda: true,
-      tecnico_id_execucao: '',
+      criar_proxima_execucao: true,
+      hora_primeira_execucao: '09:00',
     });
     setModalContrato(true);
   }
 
-  function abrirModalEditarContrato(ctr: Contrato) {
-    setContratoEditandoId(ctr.id);
-    setFormContrato({
-      cliente_id: ctr.cliente_id,
-      periodicidade: ctr.periodicidade,
-      data_inicio: ctr.data_inicio,
-      data_renovacao: ctr.data_renovacao,
-      proxima_execucao: ctr.proxima_execucao,
-      valor_recorrente: String(Number(ctr.valor_recorrente).toFixed(2)),
-      dias_antecedencia_alerta: ctr.dias_antecedencia_alerta ?? 3,
-      status: ctr.status,
-      observacoes: ctr.observacoes || '',
-      criar_proxima_execucao_agenda: false,
-      tecnico_id_execucao: '',
+  function abrirModalEditarContrato(con: Contrato) {
+    setContratoEditandoId(con.id);
+    setNovoContrato({
+      cliente_id: con.cliente_id,
+      periodicidade: con.periodicidade,
+      data_inicio: con.data_inicio,
+      data_renovacao: con.data_renovacao,
+      valor_recorrente: Number(con.valor_recorrente).toFixed(2),
+      dias_antecedencia_alerta: String(con.dias_antecedencia_alerta ?? 3),
+      status: con.status,
+      observacoes: con.observacoes || '',
+      criar_proxima_execucao: false,
+      hora_primeira_execucao: '09:00',
     });
     setModalContrato(true);
   }
 
   async function salvarContrato(e: React.FormEvent) {
     e.preventDefault();
-    if (!empresa?.id || !formContrato.cliente_id) return;
+    if (!empresa || !novoContrato.cliente_id) return;
 
-    setSalvandoContrato(true);
-    try {
-      const payloadContrato = {
-        empresa_id: empresa.id,
-        cliente_id: formContrato.cliente_id,
-        periodicidade: formContrato.periodicidade,
-        data_inicio: formContrato.data_inicio,
-        data_renovacao: formContrato.data_renovacao,
-        proxima_execucao: formContrato.proxima_execucao,
-        valor_recorrente: Number(formContrato.valor_recorrente) || 0,
-        dias_antecedencia_alerta: Number(formContrato.dias_antecedencia_alerta) || 3,
-        status: formContrato.status,
-        observacoes: formContrato.observacoes || null,
-        atualizado_em: new Date().toISOString(),
-      };
+    const proximaExecucao = calcularProximaData(
+      novoContrato.data_inicio,
+      novoContrato.periodicidade
+    );
+    const meses = MESES_POR_PERIODICIDADE[novoContrato.periodicidade] || 3;
 
-      if (contratoEditandoId) {
-        const { error } = await supabase
-          .from('contratos')
-          .update(payloadContrato)
-          .eq('id', contratoEditandoId);
+    const payload = {
+      empresa_id: empresa.id,
+      cliente_id: novoContrato.cliente_id,
+      periodicidade: novoContrato.periodicidade,
+      data_inicio: novoContrato.data_inicio,
+      data_renovacao: novoContrato.data_renovacao,
+      proxima_execucao: proximaExecucao,
+      valor_recorrente: parseFloat(novoContrato.valor_recorrente) || 0,
+      dias_antecedencia_alerta: parseInt(novoContrato.dias_antecedencia_alerta, 10) || 3,
+      status: novoContrato.status,
+      observacoes: novoContrato.observacoes || null,
+    };
 
-        if (error) {
-          alert('Erro ao editar contrato: ' + error.message);
-          return;
-        }
+    if (contratoEditandoId) {
+      const { error } = await supabase
+        .from('contratos')
+        .update(payload)
+        .eq('id', contratoEditandoId);
 
-        // Atualiza a data prevista da preventiva pendente vinculada a este contrato
-        await supabase
-          .from('manutencoes_preventivas')
-          .update({
-            cliente_id: formContrato.cliente_id,
-            data_prevista: formContrato.proxima_execucao,
-            periodicidade: formContrato.periodicidade,
-          })
-          .eq('contrato_id', contratoEditandoId)
-          .eq('status', 'pendente');
-
-        if (formContrato.criar_proxima_execucao_agenda) {
-          await supabase.from('servicos').insert({
-            empresa_id: empresa.id,
-            cliente_id: formContrato.cliente_id,
-            tecnico_id: formContrato.tecnico_id_execucao || usuario?.id || null,
-            data_agendamento: formContrato.proxima_execucao,
-            hora_agendamento: '09:00',
-            tipo_servico: 'Manutencao',
-            periodicidade_preventiva: 'nenhuma',
-            descricao:
-              'Execução de Contrato (' + labelPeriodicidade(formContrato.periodicidade) + ')',
-            valor: Number(formContrato.valor_recorrente) || 0,
-            feito: false,
-          });
-        }
-      } else {
-        const { data: contratoCriado, error } = await supabase
-          .from('contratos')
-          .insert(payloadContrato)
-          .select('*')
-          .single();
-
-        if (error || !contratoCriado) {
-          alert('Erro ao criar contrato: ' + (error?.message || 'Falha'));
-          return;
-        }
-
-        // Atualiza / insere ciclo na aba Preventiva
-        await supabase.from('manutencoes_preventivas').insert({
-          empresa_id: empresa.id,
-          contrato_id: contratoCriado.id,
-          cliente_id: formContrato.cliente_id,
-          data_prevista: formContrato.proxima_execucao,
-          status: 'pendente',
-          periodicidade: formContrato.periodicidade,
-          observacoes: 'Ciclo inicial do contrato (' + formContrato.periodicidade + ')',
-        });
-
-        // Se marcada a opção de criar próxima execução, lança também na Agenda
-        if (formContrato.criar_proxima_execucao_agenda) {
-          await supabase.from('servicos').insert({
-            empresa_id: empresa.id,
-            cliente_id: formContrato.cliente_id,
-            tecnico_id: formContrato.tecnico_id_execucao || usuario?.id || null,
-            data_agendamento: formContrato.proxima_execucao,
-            hora_agendamento: '09:00',
-            tipo_servico: 'Manutencao',
-            periodicidade_preventiva: 'nenhuma',
-            descricao:
-              'Execução de Contrato (' + labelPeriodicidade(formContrato.periodicidade) + ')',
-            valor: Number(formContrato.valor_recorrente) || 0,
-            feito: false,
-          });
-        }
+      if (error) {
+        alert(`Erro ao editar contrato: ${error.message}`);
+        return;
       }
 
-      setModalContrato(false);
-      setContratoEditandoId(null);
-      await carregarDadosOperacionais(empresa.id);
-    } finally {
-      setSalvandoContrato(false);
-    }
-  }
+      // Atualiza preventiva pendente vinculada ao contrato, se existir
+      await supabase
+        .from('manutencoes_preventivas')
+        .update({
+          data_prevista: proximaExecucao,
+          intervalo_meses: meses,
+          periodicidade: novoContrato.periodicidade,
+        })
+        .eq('contrato_id', contratoEditandoId)
+        .eq('status', 'pendente');
+    } else {
+      const { data: contratoCriado, error } = await supabase
+        .from('contratos')
+        .insert(payload)
+        .select('id')
+        .single();
 
-  async function excluirContrato(ctr: Contrato) {
-    const ok = window.confirm(
-      'Deseja excluir o contrato de "' + (ctr.clientes?.nome || 'Cliente') + '"?'
-    );
-    if (!ok || !empresa?.id) return;
+      if (error || !contratoCriado) {
+        alert(`Erro ao criar contrato: ${error?.message || 'Erro desconhecido'}`);
+        return;
+      }
 
-    const { error } = await supabase.from('contratos').delete().eq('id', ctr.id);
-    if (error) {
-      alert('Erro ao excluir contrato: ' + error.message);
-      return;
+      // Cria o ciclo na aba Preventiva
+      await supabase.from('manutencoes_preventivas').insert({
+        empresa_id: empresa.id,
+        contrato_id: contratoCriado.id,
+        cliente_id: novoContrato.cliente_id,
+        data_prevista: proximaExecucao,
+        intervalo_meses: meses,
+        periodicidade: novoContrato.periodicidade,
+        status: 'pendente',
+        observacoes: `Contrato ${LABEL_PERIODICIDADE[novoContrato.periodicidade]}`,
+      });
+
+      // Opcional: lançar a próxima execução automaticamente na Agenda
+      if (novoContrato.criar_proxima_execucao) {
+        await supabase.from('servicos').insert({
+          empresa_id: empresa.id,
+          cliente_id: novoContrato.cliente_id,
+          tecnico_id: usuario?.id || null,
+          data_agendamento: proximaExecucao,
+          hora_agendamento: novoContrato.hora_primeira_execucao || '09:00',
+          tipo_servico: 'Manutencao',
+          periodicidade_preventiva:
+            novoContrato.periodicidade === 'mensal'
+              ? 'bimestral'
+              : (novoContrato.periodicidade as PeriodicidadePreventivaServico),
+          descricao: `Manutenção Preventiva de Contrato (${LABEL_PERIODICIDADE[novoContrato.periodicidade]})`,
+          valor: parseFloat(novoContrato.valor_recorrente) || 0,
+          feito: false,
+        });
+      }
     }
+
+    setModalContrato(false);
+    setContratoEditandoId(null);
     await carregarDadosOperacionais(empresa.id);
   }
 
-  async function concluirPreventiva(prev: ManutencaoPreventiva) {
-    if (!empresa?.id) return;
+  async function confirmarExcluirContrato() {
+    if (!empresa || !contratoExcluirAlvo) return;
+    const { error } = await supabase
+      .from('contratos')
+      .delete()
+      .eq('id', contratoExcluirAlvo.id);
+
+    if (error) {
+      alert(`Erro ao excluir contrato: ${error.message}`);
+      return;
+    }
+
+    setContratoExcluirAlvo(null);
+    await carregarDadosOperacionais(empresa.id);
+  }
+
+  // Preventiva: concluir e agendar próximo ciclo + disparo WhatsApp
+  async function concluirPreventivaEAgendarProxima(item: ManutencaoPreventiva) {
+    if (!empresa) return;
+
+    const meses =
+      prazosPreventivaMeses[item.id] ??
+      item.intervalo_meses ??
+      (item.contratos?.periodicidade
+        ? MESES_POR_PERIODICIDADE[item.contratos.periodicidade]
+        : 3);
+
+    const proximaData = adicionarMesesISO(hojeISO, meses);
 
     const { error } = await supabase
       .from('manutencoes_preventivas')
@@ -854,132 +980,138 @@ export default function MobileFieldApp() {
         status: 'realizada',
         data_conclusao: hojeISO,
       })
-      .eq('id', prev.id);
+      .eq('id', item.id);
 
     if (error) {
-      alert('Erro ao concluir preventiva: ' + error.message);
+      alert(`Erro ao concluir preventiva: ${error.message}`);
       return;
     }
 
-    const periodicidadeCiclo =
-      prev.contratos?.periodicidade || prev.periodicidade || 'trimestral';
-
-    if (periodicidadeCiclo && periodicidadeCiclo !== 'mensal') {
-      const proximaData = adicionarMesesISO(hojeISO, periodicidadeCiclo);
-
-      if (prev.contrato_id) {
-        await supabase
-          .from('contratos')
-          .update({
-            proxima_execucao: proximaData,
-            atualizado_em: new Date().toISOString(),
-          })
-          .eq('id', prev.contrato_id);
-      }
-
-      await supabase.from('manutencoes_preventivas').insert({
-        empresa_id: empresa.id,
-        contrato_id: prev.contrato_id || null,
-        servico_origem_id: prev.servico_origem_id || null,
-        cliente_id: prev.cliente_id,
-        data_prevista: proximaData,
-        status: 'pendente',
-        periodicidade: periodicidadeCiclo,
-        observacoes: 'Próximo ciclo preventivo automático (' + periodicidadeCiclo + ')',
-      });
+    if (item.contrato_id) {
+      await supabase
+        .from('contratos')
+        .update({ proxima_execucao: proximaData })
+        .eq('id', item.contrato_id);
     }
+
+    await supabase.from('manutencoes_preventivas').insert({
+      empresa_id: empresa.id,
+      contrato_id: item.contrato_id || null,
+      cliente_id: item.cliente_id,
+      data_prevista: proximaData,
+      intervalo_meses: meses,
+      periodicidade: item.periodicidade || item.contratos?.periodicidade || null,
+      status: 'pendente',
+      observacoes: `Próximo ciclo preventivo (+${meses} ${meses === 1 ? 'mês' : 'meses'})`,
+    });
 
     await carregarDadosOperacionais(empresa.id);
   }
 
-  async function dispararWhatsAppPreventiva(prev: ManutencaoPreventiva) {
-    if (!empresa?.id) return;
-    setEnviandoWhatsId(prev.id);
+  async function atualizarPrazoOuDataPreventiva(
+    item: ManutencaoPreventiva,
+    novoMeses: number,
+    novaData?: string
+  ) {
+    if (!empresa) return;
+    const dataAtualizada = novaData || adicionarMesesISO(hojeISO, novoMeses);
+
+    setPrazosPreventivaMeses((prev) => ({ ...prev, [item.id]: novoMeses }));
+    setDatasPreventivaEdit((prev) => ({ ...prev, [item.id]: dataAtualizada }));
+
+    await supabase
+      .from('manutencoes_preventivas')
+      .update({
+        intervalo_meses: novoMeses,
+        data_prevista: dataAtualizada,
+      })
+      .eq('id', item.id);
+
+    await carregarDadosOperacionais(empresa.id);
+  }
+
+  async function dispararWhatsAppPreventivaAgora(item: ManutencaoPreventiva) {
+    if (!empresa) return;
+    setDisparandoWhatsAppId(item.id);
     try {
       const { error } = await supabase.functions.invoke('disparar-preventivas-whatsapp', {
-        body: { manutencao_id: prev.id },
+        body: { manutencao_id: item.id },
       });
-
       if (error) {
-        const telefone = (prev.clientes?.telefone_whatsapp || '').replace(/\D/g, '');
-        const texto = encodeURIComponent(
-          'Olá ' +
-            (prev.clientes?.nome || '') +
-            '! Lembrete da manutenção preventiva prevista para ' +
-            formatarDataBR(prev.data_prevista) +
-            '. Podemos confirmar o atendimento?'
-        );
-        if (telefone) {
-          window.open('https://wa.me/55' + telefone + '?text=' + texto, '_blank');
-        } else {
-          alert('Falha no envio automático: ' + error.message);
-        }
-      } else {
-        alert('Notificação WhatsApp processada!');
+        alert(`Aviso no disparo automático: ${error.message}`);
       }
-
       await carregarDadosOperacionais(empresa.id);
     } finally {
-      setEnviandoWhatsId(null);
+      setDisparandoWhatsAppId(null);
     }
   }
 
-  async function salvarPrecosPadrao(e: React.FormEvent) {
-    e.preventDefault();
-    if (!config?.id || !empresa?.id) return;
+  // Aba Valores (Gestor)
+  async function salvarTabelaPrecos() {
+    if (!empresa || !config) return;
     setSalvandoPrecos(true);
-    try {
-      const { error } = await supabase
-        .from('configuracoes_ambiente')
-        .update({
-          precos_servicos_padrao: precosEditando,
-          atualizado_em: new Date().toISOString(),
-        })
-        .eq('id', config.id);
+    const { error } = await supabase
+      .from('configuracoes_ambiente')
+      .update({ precos_servicos_padrao: precosEditaveis })
+      .eq('id', config.id);
 
-      if (error) {
-        alert('Erro ao salvar valores: ' + error.message);
-        return;
-      }
-      alert('Valores padrão atualizados com sucesso!');
-    } finally {
-      setSalvandoPrecos(false);
+    setSalvandoPrecos(false);
+    if (error) {
+      alert(`Erro ao salvar valores: ${error.message}`);
+      return;
     }
+    setConfig({ ...config, precos_servicos_padrao: precosEditaveis });
+    alert('Tabela de valores atualizada com sucesso!');
   }
 
-  async function cadastrarFuncionario(e: React.FormEvent) {
+  function adicionarNovoTipoServicoPreco(e: React.FormEvent) {
     e.preventDefault();
-    if (!empresa?.id || !novoFuncionario.email || !novoFuncionario.senha) return;
+    const nomeLimpo = novoTipoServicoNome.trim();
+    if (!nomeLimpo) return;
+    const valorNum = parseFloat(novoTipoServicoValor) || 0;
 
+    setPrecosEditaveis((prev) => ({
+      ...prev,
+      [nomeLimpo]: { ativo: true, valor_padrao: valorNum },
+    }));
+    setNovoTipoServicoNome('');
+    setNovoTipoServicoValor('');
+  }
+
+  // Aba Equipe (Gestor)
+  async function cadastrarNovoFuncionario(e: React.FormEvent) {
+    e.preventDefault();
+    if (!empresa) return;
     setSalvandoFuncionario(true);
+
     try {
-      const ephemeral = createEphemeralAuthClient();
-      const { data: signUpData, error: signUpError } = await ephemeral.auth.signUp({
+      const authTemp = createEphemeralAuthClient();
+      const { data: authData, error: authErr } = await authTemp.auth.signUp({
         email: novoFuncionario.email.trim(),
         password: novoFuncionario.senha,
-        options: { data: { nome: novoFuncionario.nome } },
       });
 
-      if (signUpError || !signUpData.user) {
-        alert('Erro ao criar login: ' + (signUpError?.message || 'Falha'));
+      if (authErr || !authData.user) {
+        alert(`Erro ao criar acesso: ${authErr?.message || 'Verifique os dados.'}`);
         return;
       }
 
-      const { error: insError } = await supabase.from('usuarios').insert({
-        id: signUpData.user.id,
+      const { error: dbErr } = await supabase.from('usuarios').insert({
+        id: authData.user.id,
         empresa_id: empresa.id,
         nome: novoFuncionario.nome.trim(),
         email: novoFuncionario.email.trim(),
-        perfil: novoFuncionario.perfil,
         telefone: novoFuncionario.telefone.trim() || null,
+        perfil: novoFuncionario.perfil,
         ativo: true,
       });
 
-      if (insError) {
-        alert('Erro ao vincular funcionário: ' + insError.message);
+      if (dbErr) {
+        alert(`Erro ao salvar perfil do funcionário: ${dbErr.message}`);
         return;
       }
 
+      setModalFuncionario(false);
       setNovoFuncionario({
         nome: '',
         email: '',
@@ -993,861 +1125,1114 @@ export default function MobileFieldApp() {
     }
   }
 
-  async function removerFuncionario(usr: Usuario) {
-    if (!empresa?.id || usr.id === usuario?.id) return;
-    const ok = window.confirm('Deseja desativar/remover "' + usr.nome + '" da equipe?');
-    if (!ok) return;
+  async function removerFuncionario(func: Usuario) {
+    if (!empresa) return;
+    if (func.id === usuario?.id) {
+      alert('Você não pode excluir o próprio usuário logado.');
+      return;
+    }
+    if (!window.confirm(`Deseja realmente remover ${func.nome} da equipe?`)) return;
 
-    await supabase.from('usuarios').update({ ativo: false }).eq('id', usr.id);
+    const { error } = await supabase.from('usuarios').delete().eq('id', func.id);
+    if (error) {
+      alert(`Não foi possível excluir: ${error.message}`);
+      return;
+    }
     await carregarDadosOperacionais(empresa.id);
   }
 
-  // Cálculos da Agenda
-  const servicosAgenda = useMemo(() => {
-    if (exibirTodosServicos) return servicos;
-    return servicos.filter((s) => s.data_agendamento === dataFiltroAgenda);
-  }, [servicos, dataFiltroAgenda, exibirTodosServicos]);
+  // Listas filtradas
+  const servicosFiltradosAgenda = useMemo(() => {
+    const termo = buscaAgenda.trim().toLowerCase();
+    return servicos.filter((srv) => {
+      const matchData =
+        verTodosAgenda || termo.length > 0 ? true : srv.data_agendamento === dataFiltroAgenda;
+      const matchStatus =
+        filtroStatusAgenda === 'todos'
+          ? true
+          : filtroStatusAgenda === 'feitos'
+          ? srv.feito
+          : !srv.feito;
+      const matchBusca =
+        !termo ||
+        srv.clientes?.nome?.toLowerCase().includes(termo) ||
+        srv.tipo_servico?.toLowerCase().includes(termo) ||
+        (srv.descricao || '').toLowerCase().includes(termo);
 
-  // Cálculos do Financeiro
+      return matchData && matchStatus && matchBusca;
+    });
+  }, [servicos, dataFiltroAgenda, verTodosAgenda, filtroStatusAgenda, buscaAgenda]);
+
+  const clientesFiltrados = useMemo(() => {
+    const termo = buscaCliente.trim().toLowerCase();
+    if (!termo) return clientes;
+    return clientes.filter(
+      (c) =>
+        c.nome.toLowerCase().includes(termo) ||
+        c.bairro.toLowerCase().includes(termo) ||
+        c.telefone_whatsapp.includes(termo)
+    );
+  }, [clientes, buscaCliente]);
+
+  const preventivasPendentesAgrupadas = useMemo(() => {
+    const pendentes = preventivas.filter((p) => p.status === 'pendente');
+    return {
+      atrasadas: pendentes.filter((p) => p.data_prevista < hojeISO),
+      hoje: pendentes.filter((p) => p.data_prevista === hojeISO),
+      proximas: pendentes.filter((p) => p.data_prevista > hojeISO),
+    };
+  }, [preventivas, hojeISO]);
+
   const resumoFinanceiro = useMemo(() => {
-    const agora = new Date();
-    const inicioSemana = new Date(agora);
-    inicioSemana.setDate(agora.getDate() - agora.getDay());
-    const inicioSemanaISO = inicioSemana.toISOString().split('T')[0];
-    const mesAtualPrefix = hojeISO.substring(0, 7);
-
+    const hoje = new Date();
     const filtrados = servicos.filter((s) => {
       if (filtroPeriodo === 'hoje') return s.data_agendamento === hojeISO;
-      if (filtroPeriodo === 'semana') return s.data_agendamento >= inicioSemanaISO;
-      if (filtroPeriodo === 'mes') return s.data_agendamento.startsWith(mesAtualPrefix);
+      if (filtroPeriodo === 'semana') {
+        const dt = new Date(`${s.data_agendamento}T12:00:00`);
+        const diffDias = (dt.getTime() - hoje.getTime()) / (1000 * 3600 * 24);
+        return diffDias >= -7 && diffDias <= 7;
+      }
+      if (filtroPeriodo === 'mes') {
+        return s.data_agendamento.slice(0, 7) === hojeISO.slice(0, 7);
+      }
       return s.data_agendamento >= dataInicioCustom && s.data_agendamento <= dataFimCustom;
     });
 
-    const concluido = filtrados
-      .filter((s) => s.feito)
-      .reduce((acc, s) => acc + Number(s.valor), 0);
-    const previsto = filtrados
-      .filter((s) => !s.feito)
-      .reduce((acc, s) => acc + Number(s.valor), 0);
+    const realizados = filtrados.filter((s) => s.feito);
+    const pendentes = filtrados.filter((s) => !s.feito);
+
+    const rendaRealizada = realizados.reduce((acc, s) => acc + Number(s.valor), 0);
+    const valorPendente = pendentes.reduce((acc, s) => acc + Number(s.valor), 0);
 
     return {
-      totalGeral: concluido + previsto,
-      concluido,
-      previsto,
-      quantidade: filtrados.length,
+      rendaRealizada,
+      valorPendente,
+      previsaoTotal: rendaRealizada + valorPendente,
+      qtdFeitos: realizados.length,
+      qtdPendentes: pendentes.length,
     };
   }, [servicos, filtroPeriodo, hojeISO, dataInicioCustom, dataFimCustom]);
 
-  const preventivasPendentes = useMemo(
-    () => preventivas.filter((p) => p.status === 'pendente'),
-    [preventivas]
-  );
-
-  const preventivasAtrasadas = useMemo(
-    () => preventivasPendentes.filter((p) => p.data_prevista < hojeISO),
-    [preventivasPendentes, hojeISO]
-  );
-
-  const preventivasHoje = useMemo(
-    () => preventivasPendentes.filter((p) => p.data_prevista === hojeISO),
-    [preventivasPendentes, hojeISO]
-  );
-
-  const preventivasFuturas = useMemo(
-    () => preventivasPendentes.filter((p) => p.data_prevista > hojeISO),
-    [preventivasPendentes, hojeISO]
-  );
-
-  // Tela de Login Mobile
-  if (!usuario) {
+  // Tela de carregamento
+  if (carregando) {
     return (
-      <div className="min-h-screen bg-[#F8FAFC] flex flex-col justify-center px-5 py-8">
-        <div className="max-w-sm w-full mx-auto bg-white rounded-3xl shadow-lg border border-[#BAE6FD] p-7">
-          <div className="flex flex-col items-center text-center mb-6">
-            <ClimaControlLogo size={54} subtitle="Operação & Manutenção" />
-            <p className="mt-3 text-xs text-slate-500">
-              Acesso exclusivo para técnicos e gestores credenciados
+      <div className="min-h-screen bg-[#F8FAFC] dark:bg-slate-950 flex items-center justify-center">
+        <div className="text-center space-y-3">
+          <ClimaControlLogo size={54} subtitle="Operação & Manutenção" />
+          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+            Carregando ambiente...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // Tela de Login
+  if (!usuario || !empresa) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] dark:bg-slate-950 flex flex-col">
+        <div className="relative bg-gradient-to-br from-[#1E3A8A] via-[#1D4ED8] to-[#0284C7] text-white px-6 pt-10 pb-14 rounded-b-[2.5rem] shadow-lg overflow-hidden">
+          <FundoFlocosNeve corFloco="#BAE6FD" />
+          <div className="relative z-10 max-w-md mx-auto">
+            <ClimaControlLogo size={46} inverted subtitle="Operação & Manutenção" />
+            <h1 className="mt-6 text-2xl font-extrabold tracking-tight">
+              Acesso ao Sistema
+            </h1>
+            <p className="mt-1 text-xs text-blue-100">
+              Agenda técnica, clientes e manutenção preventiva em tempo real.
             </p>
           </div>
+        </div>
 
-          <form onSubmit={handleLogin} className="space-y-4">
+        <main className="flex-1 px-5 py-6 max-w-md w-full mx-auto">
+          <form
+            onSubmit={handleLoginMobile}
+            className="bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-md border border-slate-200 dark:border-slate-800 space-y-4"
+          >
+            {erroAuth && (
+              <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs font-semibold text-red-700 dark:text-red-300">
+                {erroAuth}
+              </div>
+            )}
+
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">E-mail</label>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                E-mail
+              </label>
               <input
                 type="email"
                 required
+                placeholder="seu@email.com.br"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white outline-none focus:border-[#1D4ED8]"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Senha</label>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                Senha
+              </label>
               <div className="relative">
                 <input
                   type={mostrarSenha ? 'text' : 'password'}
                   required
+                  placeholder="••••••••"
                   value={senha}
                   onChange={(e) => setSenha(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 pr-11 text-sm"
+                  className="w-full px-3.5 py-2.5 pr-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-white outline-none focus:border-[#1D4ED8]"
                 />
                 <button
                   type="button"
                   onClick={() => setMostrarSenha((prev) => !prev)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                  aria-label="Mostrar ou ocultar senha"
+                  aria-label={mostrarSenha ? 'Ocultar senha' : 'Ver senha'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
                 >
                   {mostrarSenha ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
             </div>
 
-            {erroAuth && (
-              <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-700">
-                {erroAuth}
-              </div>
-            )}
+            <div className="flex items-center justify-between pt-1">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={manterConectado}
+                  onChange={(e) => setManterConectado(e.target.checked)}
+                  className="rounded border-slate-300 text-[#1D4ED8]"
+                />
+                Manter conectado
+              </label>
+            </div>
 
             <button
               type="submit"
-              disabled={carregando}
-              className="w-full rounded-xl bg-[#1D4ED8] hover:bg-[#1E3A8A] text-white font-semibold py-3 text-sm shadow-sm cursor-pointer disabled:opacity-60"
+              className="w-full py-3 rounded-xl bg-[#1D4ED8] hover:bg-[#1E3A8A] text-white text-sm font-extrabold shadow-sm transition cursor-pointer"
             >
-              {carregando ? 'Conectando...' : 'Entrar no App'}
+              Entrar
             </button>
           </form>
-        </div>
+        </main>
       </div>
     );
   }
 
   const corPrimaria = config?.cor_primaria_custom || '#1D4ED8';
-  const ehGestor = usuario.perfil === 'gestor' || usuario.perfil === 'super_admin';
+  const clienteSelecionadoNovoServico = clientes.find(
+    (c) => c.id === novoServico.cliente_id
+  );
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] pb-24 max-w-2xl mx-auto">
-      {/* Cabeçalho Compacto sem barra azul excessiva */}
-      <header className="bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between gap-2 sticky top-0 z-20">
+    <div className="min-h-screen bg-[#F8FAFC] dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-24 max-w-md mx-auto">
+      {/* Cabeçalho Compacto com Logo da Empresa, Modo Escuro e Sair */}
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800 px-4 py-3 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
-          {config?.exibir_logo_topo && empresa?.logo_url ? (
+          {empresa.logo_url ? (
             <img
               src={empresa.logo_url}
               alt={empresa.nome}
-              className="w-9 h-9 rounded-lg object-contain border border-slate-200 p-0.5 shrink-0"
+              className="w-9 h-9 rounded-xl object-contain bg-slate-50 dark:bg-slate-800 p-1 border border-slate-200 dark:border-slate-700 shrink-0"
             />
           ) : (
-            <ClimaControlLogo size={32} showText={false} />
+            <ClimaControlLogo showText={false} size={36} />
           )}
           <div className="min-w-0">
-            <div className="font-bold text-sm text-slate-900 truncate">{empresa?.nome}</div>
-            <div className="text-[11px] text-slate-500 truncate">
+            <h1 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+              {empresa.nome}
+            </h1>
+            <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
               {usuario.nome} • {usuario.perfil === 'gestor' ? 'Gestor' : 'Técnico'}
-            </div>
+            </p>
           </div>
         </div>
 
-        <button
-          onClick={async () => {
-            await supabase.auth.signOut();
-            setUsuario(null);
-          }}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 shrink-0 cursor-pointer"
-        >
-          <LogOut className="w-3.5 h-3.5" /> Sair
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setModoEscuro((prev) => !prev)}
+            aria-label={modoEscuro ? 'Ativar modo claro' : 'Ativar modo escuro'}
+            title={modoEscuro ? 'Modo Claro' : 'Modo Escuro'}
+            className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-amber-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition cursor-pointer"
+          >
+            {modoEscuro ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={async () => {
+              await supabase.auth.signOut();
+              setUsuario(null);
+              setEmpresa(null);
+            }}
+            aria-label="Sair"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-700 transition cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Sair
+          </button>
+        </div>
       </header>
 
-      {/* ABA 1: AGENDA */}
-      {aba === 'agenda' && (
-        <div className="p-4 space-y-4">
-          <div className="bg-white rounded-2xl border border-[#BAE6FD] p-3.5 shadow-sm space-y-3 overflow-hidden">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="w-full sm:flex-1 min-w-0 max-w-full overflow-hidden">
-                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                  Data da Agenda
-                </label>
-                <input
-                  type="date"
-                  value={dataFiltroAgenda}
-                  onChange={(e) => {
-                    setDataFiltroAgenda(e.target.value);
-                    setExibirTodosServicos(false);
-                  }}
-                  className="w-full max-w-full min-w-0 box-border rounded-xl border border-slate-300 px-2.5 py-2 text-sm font-semibold text-slate-800"
-                />
-              </div>
+      <main className="p-3.5 space-y-3.5">
+        {/* ================= ABA AGENDA ================= */}
+        {aba === 'agenda' && (
+          <>
+            <div className="bg-white dark:bg-slate-900 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-col min-w-0">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                    Data da Agenda
+                  </label>
+                  <input
+                    type="date"
+                    value={dataFiltroAgenda}
+                    onChange={(e) => {
+                      setDataFiltroAgenda(e.target.value);
+                      setVerTodosAgenda(false);
+                    }}
+                    className="input-data-compacta rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold text-slate-800 dark:text-slate-100 outline-none"
+                  />
+                </div>
 
-              <div className="flex items-center gap-2 sm:pt-5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setExibirTodosServicos((prev) => !prev)}
-                  className={`rounded-xl border px-3 py-2 text-xs font-semibold cursor-pointer ${
-                    exibirTodosServicos
-                      ? 'bg-[#1E3A8A] text-white border-[#1E3A8A]'
-                      : 'bg-slate-50 text-slate-700 border-slate-300'
-                  }`}
-                >
-                  {exibirTodosServicos ? 'Filtrar Data' : 'Ver Todos'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => abrirModalNovoServico()}
-                  style={{ backgroundColor: corPrimaria }}
-                  className="inline-flex items-center gap-1.5 rounded-xl text-white px-3.5 py-2 text-xs font-semibold shadow-sm cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" /> Serviço
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {servicosAgenda.length === 0 ? (
-            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
-              Nenhum atendimento agendado para {formatarDataBR(dataFiltroAgenda)}.
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {servicosAgenda.map((srv) => {
-                const links = srv.clientes ? gerarLinksNavegacao(srv.clientes) : null;
-                return (
-                  <div
-                    key={srv.id}
-                    className={`bg-white rounded-2xl border p-4 shadow-sm transition ${
-                      srv.feito
-                        ? 'border-emerald-200 bg-emerald-50/30'
-                        : 'border-[#BAE6FD]'
+                <div className="flex items-center gap-1.5 self-end shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setMostrarBuscaAgenda((prev) => !prev)}
+                    aria-label="Buscar serviço"
+                    className={`h-[34px] w-[34px] inline-flex items-center justify-center rounded-xl border transition cursor-pointer ${
+                      mostrarBuscaAgenda || buscaAgenda
+                        ? 'bg-slate-900 text-white border-slate-900 dark:bg-sky-600 dark:border-sky-600'
+                        : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-[#0284C7]">
-                          <span className="inline-flex items-center gap-1">
-                            <Clock className="w-3.5 h-3.5" />
-                            {formatarDataBR(srv.data_agendamento)} •{' '}
-                            {srv.hora_agendamento.slice(0, 5)}
-                          </span>
-                          <span>• {srv.tipo_servico}</span>
-                          {srv.periodicidade_preventiva &&
-                            srv.periodicidade_preventiva !== 'nenhuma' && (
-                              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px]">
-                                Preventiva {srv.periodicidade_preventiva}
-                              </span>
-                            )}
+                    <Search className="w-3.5 h-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setVerTodosAgenda((prev) => !prev)}
+                    className={`h-[34px] px-2.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                      verTodosAgenda
+                        ? 'bg-slate-900 text-white border-slate-900 dark:bg-sky-600 dark:border-sky-600'
+                        : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    Ver Todos
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={abrirModalNovoServico}
+                    style={{ backgroundColor: corPrimaria }}
+                    className="h-[34px] inline-flex items-center gap-1 px-3 rounded-xl text-white text-xs font-bold shadow-xs cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Serviço
+                  </button>
+                </div>
+              </div>
+
+              {(mostrarBuscaAgenda || buscaAgenda) && (
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    placeholder="Buscar cliente, serviço ou observação..."
+                    value={buscaAgenda}
+                    onChange={(e) => setBuscaAgenda(e.target.value)}
+                    className="w-full pl-8 pr-8 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-100 outline-none"
+                  />
+                  {buscaAgenda && (
+                    <button
+                      type="button"
+                      onClick={() => setBuscaAgenda('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {config?.modulo_agenda_avancada !== false && (
+                <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  {(['todos', 'pendentes', 'feitos'] as FiltroStatusAgenda[]).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setFiltroStatusAgenda(st)}
+                      className={`py-1.5 rounded-lg text-[11px] font-bold cursor-pointer transition ${
+                        filtroStatusAgenda === st
+                          ? 'bg-sky-100 dark:bg-sky-900/50 text-sky-900 dark:text-sky-200'
+                          : 'text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {st === 'todos' ? 'Todos' : st === 'pendentes' ? 'Não Feitos' : 'Feitos'}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {servicosFiltradosAgenda.length === 0 ? (
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8 text-center text-slate-500 dark:text-slate-400 text-xs">
+                Nenhum serviço encontrado para esta data/filtro.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {servicosFiltradosAgenda.map((srv) => {
+                  const nav = srv.clientes ? gerarLinksNavegacao(srv.clientes) : null;
+                  const freqPrev = srv.periodicidade_preventiva;
+                  return (
+                    <div
+                      key={srv.id}
+                      className={`bg-white dark:bg-slate-900 rounded-2xl p-4 border transition shadow-xs ${
+                        srv.feito
+                          ? 'border-emerald-200 dark:border-emerald-800/70'
+                          : 'border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-[#0284C7] dark:text-sky-400">
+                            <span className="inline-flex items-center gap-1">
+                              <Clock className="w-3.5 h-3.5" />
+                              {formatarDataBR(srv.data_agendamento)} •{' '}
+                              {srv.hora_agendamento.slice(0, 5)}
+                            </span>
+                            <span>• {srv.tipo_servico}</span>
+                          </div>
+
+                          {freqPrev && freqPrev !== 'nenhuma' && (
+                            <span className="mt-1.5 inline-block px-2.5 py-0.5 rounded-md bg-amber-100/80 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200 text-[11px] font-bold">
+                              Preventiva {freqPrev}
+                            </span>
+                          )}
+
+                          <h3 className="mt-1.5 font-extrabold text-slate-900 dark:text-white text-base">
+                            {srv.clientes?.nome}
+                          </h3>
+
+                          {srv.clientes && (
+                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                              {srv.clientes.rua}, {srv.clientes.numero} — {srv.clientes.bairro}
+                            </p>
+                          )}
+
+                          {srv.descricao && (
+                            <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300">
+                              {srv.descricao}
+                            </p>
+                          )}
                         </div>
-                        <h3 className="font-bold text-base text-slate-900 mt-1">
-                          {srv.clientes?.nome}
-                        </h3>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          {srv.clientes?.rua}, {srv.clientes?.numero} — {srv.clientes?.bairro}
-                        </p>
-                        {srv.descricao && (
-                          <p className="text-xs text-slate-600 mt-2 bg-slate-50 p-2 rounded-lg">
-                            {srv.descricao}
-                          </p>
-                        )}
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => abrirModalEditarServico(srv)}
+                            aria-label="Editar serviço"
+                            className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => alternarFeitoServico(srv)}
+                            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                              srv.feito
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700'
+                            }`}
+                          >
+                            {srv.feito ? (
+                              <>
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Feito
+                              </>
+                            ) : (
+                              <>
+                                <Circle className="w-3.5 h-3.5" />
+                                Pendente
+                              </>
+                            )}
+                          </button>
+                        </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => abrirModalEditarServico(srv)}
-                          title="Editar Serviço"
-                          className="p-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
+                      <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                        <span className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                          Técnico: <strong>{srv.tecnico?.nome || 'Equipe'}</strong> •{' '}
+                          <strong>{formatarMoeda(Number(srv.valor))}</strong>
+                        </span>
 
+                        {nav && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {srv.clientes?.telefone_whatsapp && (
+                              <a
+                                href={normalizarWhatsAppUrl(srv.clientes.telefone_whatsapp)}
+                                target="_blank"
+                                rel="noreferrer"
+                                aria-label="WhatsApp"
+                                className="p-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" />
+                              </a>
+                            )}
+                            <a
+                              href={nav.googleMaps}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-800 dark:text-sky-200 border border-sky-200 dark:border-sky-800 text-[11px] font-bold"
+                            >
+                              <MapPin className="w-3 h-3" />
+                              Maps
+                            </a>
+                            <a
+                              href={nav.waze}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-800 dark:text-sky-200 border border-sky-200 dark:border-sky-800 text-[11px] font-bold"
+                            >
+                              <Navigation className="w-3 h-3" />
+                              Waze
+                            </a>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* ================= ABA CLIENTES ================= */}
+        {aba === 'clientes' && (
+          <>
+            <div className="bg-white dark:bg-slate-900 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  Clientes ({clientes.length})
+                </h2>
+                <button
+                  type="button"
+                  onClick={abrirModalNovoCliente}
+                  style={{ backgroundColor: corPrimaria }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-white text-xs font-bold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Novo Cliente
+                </button>
+              </div>
+
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="Filtrar cliente por nome, bairro ou telefone..."
+                  value={buscaCliente}
+                  onChange={(e) => setBuscaCliente(e.target.value)}
+                  className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-100 outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              {clientesFiltrados.map((cli) => {
+                const nav = gerarLinksNavegacao(cli);
+                return (
+                  <div
+                    key={cli.id}
+                    className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-xs space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h3 className="font-bold text-slate-900 dark:text-white">{cli.nome}</h3>
+                        <a
+                          href={normalizarWhatsAppUrl(cli.telefone_whatsapp)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400 mt-0.5"
+                        >
+                          <Phone className="w-3 h-3" /> {cli.telefone_whatsapp}
+                        </a>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <a
+                          href={normalizarWhatsAppUrl(cli.telefone_whatsapp)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          WhatsApp
+                        </a>
                         <button
                           type="button"
-                          onClick={() => alternarStatusServico(srv)}
-                          className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-                            srv.feito
-                              ? 'bg-[#16A34A] text-white shadow-sm'
-                              : 'bg-slate-100 text-slate-700 hover:bg-blue-50 hover:text-[#1D4ED8]'
-                          }`}
+                          onClick={() => abrirModalEditarCliente(cli)}
+                          aria-label="Editar cliente"
+                          className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
                         >
-                          {srv.feito ? (
-                            <>
-                              <CheckCircle2 className="w-4 h-4" /> Feito
-                            </>
-                          ) : (
-                            <>
-                              <Circle className="w-4 h-4" /> Concluir
-                            </>
-                          )}
+                          <Edit3 className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </div>
 
-                    <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-xs font-semibold text-slate-700">
-                        Técnico: {srv.tecnico?.nome || 'Não atribuído'} •{' '}
-                        <span className="text-[#1E3A8A]">{formatarMoeda(Number(srv.valor))}</span>
-                      </div>
-
-                      {links && (
-                        <div className="flex items-center gap-2">
-                          <a
-                            href={links.googleMaps}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 rounded-lg bg-[#E0F2FE] text-[#1E3A8A] px-2.5 py-1.5 text-xs font-semibold"
-                          >
-                            <MapPin className="w-3.5 h-3.5" /> Maps
-                          </a>
-                          <a
-                            href={links.waze}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 rounded-lg bg-sky-100 text-[#0284C7] px-2.5 py-1.5 text-xs font-semibold"
-                          >
-                            <Navigation className="w-3.5 h-3.5" /> Waze
-                          </a>
-                        </div>
+                    <div className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 p-3 rounded-xl">
+                      <p className="font-semibold text-slate-800 dark:text-slate-100">
+                        {cli.rua}, {cli.numero} — {cli.bairro}
+                      </p>
+                      <p>
+                        {cli.cidade}/{cli.estado} {cli.cep ? `• CEP ${cli.cep}` : ''}
+                      </p>
+                      {cli.complemento_referencia && (
+                        <p className="text-slate-500 dark:text-slate-400 mt-1">
+                          Ref: {cli.complemento_referencia}
+                        </p>
                       )}
+                      {cli.observacoes && (
+                        <p className="text-slate-500 dark:text-slate-400 mt-1 italic">
+                          Obs: {cli.observacoes}
+                        </p>
+                      )}
+                    </div>
+
+                    {cli.aparelhos_info?.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {cli.aparelhos_info.map((ap, idx) => (
+                          <span
+                            key={idx}
+                            className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-900 dark:text-sky-200 text-[11px] font-semibold"
+                          >
+                            {ap.marca} {ap.modelo ? ap.modelo : ''} {ap.btus} ({ap.ambiente})
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <a
+                        href={nav.googleMaps}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-center justify-center gap-1.5 py-2 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-900 dark:text-sky-200 text-xs font-bold"
+                      >
+                        <MapPin className="w-3.5 h-3.5" />
+                        Abrir no Maps
+                      </a>
+                      <a
+                        href={nav.waze}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{ backgroundColor: corPrimaria }}
+                        className="flex items-center justify-center gap-1.5 py-2 rounded-xl text-white text-xs font-bold"
+                      >
+                        <Navigation className="w-3.5 h-3.5" />
+                        Abrir no Waze
+                      </a>
                     </div>
                   </div>
                 );
               })}
             </div>
-          )}
-        </div>
-      )}
+          </>
+        )}
 
-      {/* ABA 2: CLIENTES & GPS */}
-      {aba === 'clientes' && (
-        <div className="p-4 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-bold text-[#1E3A8A]">
-              Clientes ({clientes.length})
-            </h2>
-            <button
-              type="button"
-              onClick={abrirModalNovoCliente}
-              style={{ backgroundColor: corPrimaria }}
-              className="inline-flex items-center gap-1.5 rounded-xl text-white px-3.5 py-2 text-xs font-semibold cursor-pointer"
-            >
-              <Plus className="w-4 h-4" /> Novo Cliente
-            </button>
-          </div>
-
-          <div className="space-y-3">
-            {clientes.map((cli) => {
-              const links = gerarLinksNavegacao(cli);
-              return (
-                <div
-                  key={cli.id}
-                  className="bg-white rounded-2xl border border-[#BAE6FD] p-4 shadow-sm"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <h3 className="font-bold text-slate-900">{cli.nome}</h3>
-                      <div className="flex items-center gap-1.5 text-xs text-slate-600 mt-1">
-                        <Phone className="w-3.5 h-3.5 text-[#0284C7]" />
-                        {cli.telefone_whatsapp}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => abrirModalEditarCliente(cli)}
-                        className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
-                        title="Editar Cliente"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => abrirModalNovoServico(cli.id)}
-                        className="rounded-xl bg-[#E0F2FE] text-[#1E3A8A] px-3 py-1.5 text-xs font-semibold cursor-pointer"
-                      >
-                        + Agendar
-                      </button>
-                    </div>
-                  </div>
-
-                  <p className="text-xs text-slate-500 mt-2">
-                    {cli.rua}, {cli.numero}
-                    {cli.complemento_referencia ? ' (' + cli.complemento_referencia + ')' : ''} —{' '}
-                    {cli.bairro}, {cli.cidade}/{cli.estado}
-                  </p>
-
-                  {config?.campos_extras_aparelho && cli.aparelhos_info?.length > 0 && (
-                    <div className="mt-2.5 flex flex-wrap gap-1.5">
-                      {cli.aparelhos_info.map((ap, idx) => (
-                        <span
-                          key={idx}
-                          className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-700"
-                        >
-                          <Wrench className="w-3 h-3 text-[#1D4ED8]" />
-                          {ap.marca} • {ap.btus} ({ap.ambiente})
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between">
-                    <span className="text-[11px] text-slate-400">
-                      {cli.latitude && cli.longitude
-                        ? 'GPS: ' + cli.latitude + ', ' + cli.longitude
-                        : 'Rota por endereço'}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <a
-                        href={links.googleMaps}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 rounded-lg bg-[#E0F2FE] text-[#1E3A8A] px-2.5 py-1 text-xs font-semibold"
-                      >
-                        <MapPin className="w-3.5 h-3.5" /> Google Maps
-                      </a>
-                      <a
-                        href={links.waze}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 rounded-lg bg-sky-100 text-[#0284C7] px-2.5 py-1 text-xs font-semibold"
-                      >
-                        <Navigation className="w-3.5 h-3.5" /> Waze
-                      </a>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* ABA 3: PREVENTIVA */}
-      {aba === 'preventiva' && (
-        <div className="p-4 space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-base font-bold text-[#1E3A8A]">Manutenção Preventiva</h2>
-              <p className="text-xs text-slate-500">
-                Ciclos gerados por contratos ou pela conclusão de serviços da Agenda.
-              </p>
-            </div>
-            <span className="rounded-full bg-amber-100 text-amber-800 px-3 py-1 text-xs font-bold">
-              {preventivasPendentes.length} pendente(s)
-            </span>
-          </div>
-
-          {preventivasPendentes.length === 0 ? (
-            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
-              Nenhuma manutenção preventiva pendente no momento.
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {[
-                { titulo: 'Atrasadas', lista: preventivasAtrasadas, cor: 'red' },
-                { titulo: 'Para Hoje', lista: preventivasHoje, cor: 'amber' },
-                { titulo: 'Próximas Programadas', lista: preventivasFuturas, cor: 'blue' },
-              ].map((grupo) =>
-                grupo.lista.length === 0 ? null : (
-                  <div key={grupo.titulo} className="space-y-2.5">
-                    <div className="text-xs font-bold uppercase tracking-wide text-slate-500">
-                      {grupo.titulo} ({grupo.lista.length})
-                    </div>
-                    {grupo.lista.map((prev) => {
-                      const ultimoLog = logsWhatsapp.find((l) => l.manutencao_id === prev.id);
-                      const periodicidadeExibir =
-                        prev.contratos?.periodicidade || prev.periodicidade || 'trimestral';
-
-                      return (
-                        <div
-                          key={prev.id}
-                          className="bg-white rounded-2xl border border-[#BAE6FD] p-4 shadow-sm space-y-3"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span
-                                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                                    grupo.cor === 'red'
-                                      ? 'bg-red-100 text-red-700'
-                                      : grupo.cor === 'amber'
-                                      ? 'bg-amber-100 text-amber-800'
-                                      : 'bg-blue-100 text-[#1D4ED8]'
-                                  }`}
-                                >
-                                  Prevista: {formatarDataBR(prev.data_prevista)}
-                                </span>
-                                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[11px] font-semibold">
-                                  {labelPeriodicidade(periodicidadeExibir)}
-                                </span>
-                                <span className="px-2 py-0.5 rounded-full bg-sky-50 text-[#0284C7] text-[10px] font-semibold">
-                                  {prev.contrato_id ? 'Contrato' : 'Agenda Concluída'}
-                                </span>
-                              </div>
-                              <h3 className="font-bold text-slate-900 mt-1.5">
-                                {prev.clientes?.nome}
-                              </h3>
-                              <p className="text-xs text-slate-500">
-                                WhatsApp: {prev.clientes?.telefone_whatsapp || '—'}
-                              </p>
-                              {prev.observacoes && (
-                                <p className="text-xs text-slate-600 mt-1.5 bg-slate-50 p-2 rounded-lg">
-                                  {prev.observacoes}
-                                </p>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                            <div className="text-[11px] text-slate-500">
-                              {ultimoLog
-                                ? 'WhatsApp: ' + ultimoLog.status_envio.toUpperCase()
-                                : 'Sem envio WhatsApp registrado'}
-                            </div>
-
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                disabled={enviandoWhatsId === prev.id}
-                                onClick={() => dispararWhatsAppPreventiva(prev)}
-                                className="inline-flex items-center gap-1 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 px-3 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
-                              >
-                                <Send className="w-3.5 h-3.5" />
-                                {enviandoWhatsId === prev.id ? 'Enviando...' : 'WhatsApp'}
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => concluirPreventiva(prev)}
-                                className="inline-flex items-center gap-1 rounded-xl bg-[#1D4ED8] text-white px-3 py-1.5 text-xs font-semibold cursor-pointer"
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" /> Realizada
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* ABA 4: CONTRATOS */}
-      {aba === 'contratos' && (
-        <div className="p-4 space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-base font-bold text-[#1E3A8A]">
-                Contratos Recorrentes ({contratos.length})
+        {/* ================= ABA PREVENTIVA ================= */}
+        {aba === 'preventiva' && (
+          <div className="space-y-4">
+            <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800">
+              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                Manutenção Preventiva & Alertas WhatsApp
               </h2>
-              <p className="text-xs text-slate-500">
-                Gerencie contratos e agende automaticamente a próxima execução.
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Ciclos gerados por serviços concluídos ou contratos ativos.
               </p>
-            </div>
-            <button
-              type="button"
-              onClick={abrirModalNovoContrato}
-              style={{ backgroundColor: corPrimaria }}
-              className="inline-flex items-center gap-1.5 rounded-xl text-white px-3.5 py-2 text-xs font-semibold cursor-pointer"
-            >
-              <Plus className="w-4 h-4" /> Novo Contrato
-            </button>
-          </div>
 
-          {contratos.length === 0 ? (
-            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
-              Nenhum contrato cadastrado ainda.
+              <div className="grid grid-cols-3 gap-2 mt-3">
+                <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-center">
+                  <span className="block text-lg font-extrabold text-red-600 dark:text-red-400">
+                    {preventivasPendentesAgrupadas.atrasadas.length}
+                  </span>
+                  <span className="text-[11px] font-bold text-red-700 dark:text-red-300">
+                    Atrasadas
+                  </span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-center">
+                  <span className="block text-lg font-extrabold text-amber-600 dark:text-amber-400">
+                    {preventivasPendentesAgrupadas.hoje.length}
+                  </span>
+                  <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                    Para Hoje
+                  </span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-900 text-center">
+                  <span className="block text-lg font-extrabold text-sky-700 dark:text-sky-300">
+                    {preventivasPendentesAgrupadas.proximas.length}
+                  </span>
+                  <span className="text-[11px] font-bold text-sky-800 dark:text-sky-200">
+                    Próximas
+                  </span>
+                </div>
+              </div>
             </div>
-          ) : (
-            <div className="space-y-3">
-              {contratos.map((ctr) => (
+
+            {[
+              {
+                titulo: 'Atrasadas',
+                itens: preventivasPendentesAgrupadas.atrasadas,
+                badgeClass: 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300',
+              },
+              {
+                titulo: 'Para Hoje',
+                itens: preventivasPendentesAgrupadas.hoje,
+                badgeClass: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300',
+              },
+              {
+                titulo: 'Próximas',
+                itens: preventivasPendentesAgrupadas.proximas,
+                badgeClass: 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300',
+              },
+            ].map((grupo) =>
+              grupo.itens.length === 0 ? null : (
+                <div key={grupo.titulo} className="space-y-2.5">
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-1">
+                    {grupo.titulo} ({grupo.itens.length})
+                  </h3>
+
+                  {grupo.itens.map((item) => {
+                    const ultimoLog = logsWhatsApp.find((l) => l.manutencao_id === item.id);
+                    const mesesAtual =
+                      prazosPreventivaMeses[item.id] ??
+                      item.intervalo_meses ??
+                      (item.contratos?.periodicidade
+                        ? MESES_POR_PERIODICIDADE[item.contratos.periodicidade]
+                        : 3);
+                    const dataAtualCard = datasPreventivaEdit[item.id] ?? item.data_prevista;
+
+                    return (
+                      <div
+                        key={item.id}
+                        className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 space-y-3 shadow-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <span
+                              className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-extrabold ${grupo.badgeClass}`}
+                            >
+                              Prevista: {formatarDataBR(item.data_prevista)}
+                            </span>
+                            <h4 className="mt-1.5 font-extrabold text-sm text-slate-900 dark:text-white">
+                              {item.clientes?.nome || 'Cliente'}
+                            </h4>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                              {item.contrato_id ? 'Contrato recorrente' : 'Manutenção avulsa'} •
+                              Ciclo de {mesesAtual} {mesesAtual === 1 ? 'mês' : 'meses'}
+                            </p>
+                          </div>
+
+                          {ultimoLog && (
+                            <span
+                              className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${
+                                ultimoLog.status_envio === 'enviado'
+                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                                  : ultimoLog.status_envio === 'falhou'
+                                  ? 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
+                                  : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                              }`}
+                            >
+                              WhatsApp: {ultimoLog.status_envio}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Ajuste de Prazo em Meses e Data */}
+                        <div className="grid grid-cols-2 gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70">
+                          <div className="min-w-0">
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                              Próximo ciclo (meses)
+                            </label>
+                            <select
+                              value={mesesAtual}
+                              onChange={(e) =>
+                                atualizarPrazoOuDataPreventiva(item, Number(e.target.value))
+                              }
+                              className="w-full min-w-0 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold"
+                            >
+                              {[1, 2, 3, 4, 6, 12].map((m) => (
+                                <option key={m} value={m}>
+                                  {m} {m === 1 ? 'mês' : 'meses'}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="min-w-0">
+                            <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                              Data Prevista
+                            </label>
+                            <input
+                              type="date"
+                              value={dataAtualCard}
+                              onChange={(e) =>
+                                atualizarPrazoOuDataPreventiva(item, mesesAtual, e.target.value)
+                              }
+                              className="w-full min-w-0 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => concluirPreventivaEAgendarProxima(item)}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Realizada (+{mesesAtual}m)
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={disparandoWhatsAppId === item.id}
+                            onClick={() => dispararWhatsAppPreventivaAgora(item)}
+                            className="inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-900 dark:text-sky-200 border border-sky-200 dark:border-sky-800 text-xs font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            {disparandoWhatsAppId === item.id ? 'Enviando...' : 'Notificar'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )
+            )}
+
+            {preventivas.filter((p) => p.status === 'pendente').length === 0 && (
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                Nenhuma manutenção preventiva pendente no momento.
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================= ABA CONTRATOS ================= */}
+        {aba === 'contratos' && (
+          <div className="space-y-3">
+            <div className="bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  Contratos ({contratos.length})
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Recorrência automática de manutenção
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={abrirModalNovoContrato}
+                style={{ backgroundColor: corPrimaria }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-white text-xs font-bold cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Novo Contrato
+              </button>
+            </div>
+
+            {contratos.length === 0 ? (
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                Nenhum contrato cadastrado.
+              </div>
+            ) : (
+              contratos.map((con) => (
                 <div
-                  key={ctr.id}
-                  className="bg-white rounded-2xl border border-[#BAE6FD] p-4 shadow-sm space-y-3"
+                  key={con.id}
+                  className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 space-y-2.5 shadow-xs"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span
-                          className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                            ctr.status === 'ativo'
-                              ? 'bg-emerald-100 text-emerald-700'
-                              : ctr.status === 'vencido'
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-slate-200 text-slate-700'
-                          }`}
-                        >
-                          {ctr.status.toUpperCase()}
-                        </span>
-                        <span className="px-2.5 py-0.5 rounded-full bg-blue-50 text-[#1D4ED8] text-[11px] font-semibold">
-                          {labelPeriodicidade(ctr.periodicidade)}
-                        </span>
-                      </div>
-                      <h3 className="font-bold text-slate-900 mt-1.5">{ctr.clientes?.nome}</h3>
-                      <div className="text-xs text-slate-600 mt-1 space-y-0.5">
-                        <div>
-                          Início: {formatarDataBR(ctr.data_inicio)} • Renovação:{' '}
-                          {formatarDataBR(ctr.data_renovacao)}
-                        </div>
-                        <div className="font-semibold text-[#1E3A8A]">
-                          Próxima Execução: {formatarDataBR(ctr.proxima_execucao)} •{' '}
-                          {formatarMoeda(Number(ctr.valor_recorrente))}
-                        </div>
-                      </div>
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${
+                          con.status === 'ativo'
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                            : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {con.status} • {LABEL_PERIODICIDADE[con.periodicidade]}
+                      </span>
+                      <h3 className="mt-1.5 font-extrabold text-sm text-slate-900 dark:text-white">
+                        {con.clientes?.nome}
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Próxima execução: <strong>{formatarDataBR(con.proxima_execucao)}</strong> •{' '}
+                        {formatarMoeda(Number(con.valor_recorrente))}
+                      </p>
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => abrirModalEditarContrato(ctr)}
-                        className="inline-flex items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 text-[#1D4ED8] px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
+                        onClick={() => abrirModalEditarContrato(con)}
+                        aria-label="Editar contrato"
+                        className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
                       >
-                        <Edit3 className="w-3.5 h-3.5" /> Editar
+                        <Edit3 className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
-                        onClick={() => excluirContrato(ctr)}
-                        className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 text-red-700 px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
+                        onClick={() => setContratoExcluirAlvo(con)}
+                        aria-label="Excluir contrato"
+                        className="p-2 rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
                 </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* ABA 5: FINANCEIRO */}
-      {aba === 'financeiro' && (
-        <div className="p-4 space-y-4">
-          <div className="bg-white rounded-2xl border border-[#BAE6FD] p-4 shadow-sm space-y-3 overflow-hidden">
-            <div className="flex items-center gap-2 text-xs font-bold text-[#1E3A8A] uppercase">
-              <TrendingUp className="w-4 h-4" /> Período de Faturamento
-            </div>
-
-            <div className="grid grid-cols-4 gap-1.5">
-              {(
-                [
-                  { id: 'hoje', label: 'Hoje' },
-                  { id: 'semana', label: 'Semana' },
-                  { id: 'mes', label: 'Mês' },
-                  { id: 'personalizado', label: 'Período' },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setFiltroPeriodo(item.id)}
-                  className={`py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
-                    filtroPeriodo === item.id
-                      ? 'bg-[#1D4ED8] text-white'
-                      : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-
-            {filtroPeriodo === 'personalizado' && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                <div className="w-full min-w-0 max-w-full overflow-hidden">
-                  <label className="block text-[11px] text-slate-500 mb-1">Data Inicial</label>
-                  <input
-                    type="date"
-                    value={dataInicioCustom}
-                    onChange={(e) => setDataInicioCustom(e.target.value)}
-                    className="w-full max-w-full min-w-0 box-border rounded-xl border border-slate-300 px-2.5 py-2 text-xs"
-                  />
-                </div>
-                <div className="w-full min-w-0 max-w-full overflow-hidden">
-                  <label className="block text-[11px] text-slate-500 mb-1">Data Final</label>
-                  <input
-                    type="date"
-                    value={dataFimCustom}
-                    onChange={(e) => setDataFimCustom(e.target.value)}
-                    className="w-full max-w-full min-w-0 box-border rounded-xl border border-slate-300 px-2.5 py-2 text-xs"
-                  />
-                </div>
-              </div>
+              ))
             )}
           </div>
+        )}
 
-          <div className="grid grid-cols-1 gap-3">
-            <div className="bg-gradient-to-r from-[#1E3A8A] to-[#1D4ED8] text-white rounded-2xl p-5 shadow-md">
-              <div className="text-xs text-blue-200 font-medium">
-                Faturamento Total do Período ({resumoFinanceiro.quantidade} serviços)
+        {/* ================= ABA FINANCEIRO ================= */}
+        {aba === 'financeiro' && (
+          <div className="space-y-3.5 w-full max-w-full overflow-hidden">
+            <div className="bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 w-full max-w-full overflow-hidden">
+              <p className="text-xs font-extrabold text-slate-800 dark:text-slate-200 mb-2">
+                Período de Análise
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 w-full">
+                {(['hoje', 'semana', 'mes', 'personalizado'] as FiltroPeriodo[]).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setFiltroPeriodo(p)}
+                    className={`py-2 px-2 rounded-xl text-xs font-bold capitalize cursor-pointer truncate ${
+                      filtroPeriodo === p
+                        ? 'bg-slate-900 text-white dark:bg-sky-600'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {p}
+                  </button>
+                ))}
               </div>
-              <div className="text-3xl font-extrabold mt-1">
-                {formatarMoeda(resumoFinanceiro.totalGeral)}
-              </div>
-            </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="bg-white rounded-2xl border border-emerald-200 p-4">
-                <div className="text-xs font-semibold text-emerald-700">Concluído (Feito)</div>
-                <div className="text-lg font-extrabold text-emerald-800 mt-1">
-                  {formatarMoeda(resumoFinanceiro.concluido)}
-                </div>
-              </div>
-
-              <div className="bg-white rounded-2xl border border-sky-200 p-4">
-                <div className="text-xs font-semibold text-[#0284C7]">Previsto (Pendente)</div>
-                <div className="text-lg font-extrabold text-[#1E3A8A] mt-1">
-                  {formatarMoeda(resumoFinanceiro.previsto)}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ABA 6: VALORES (GESTOR) */}
-      {aba === 'valores' && ehGestor && (
-        <div className="p-4 space-y-4">
-          <div className="bg-white rounded-2xl border border-[#BAE6FD] p-4 shadow-sm">
-            <h2 className="text-base font-bold text-[#1E3A8A] mb-1">
-              Tabela de Valores Padrão
-            </h2>
-            <p className="text-xs text-slate-500 mb-4">
-              Defina os valores sugeridos ao agendar cada tipo de serviço.
-            </p>
-
-            <form onSubmit={salvarPrecosPadrao} className="space-y-3">
-              {Object.keys(precosEditando).map((tipo) => (
-                <div
-                  key={tipo}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-3"
-                >
-                  <span className="text-xs font-bold text-slate-800">{tipo}</span>
-                  <div className="w-32">
+              {filtroPeriodo === 'personalizado' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-3 w-full">
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Início
+                    </label>
                     <input
-                      type="number"
-                      step="0.01"
-                      value={precosEditando[tipo]?.valor_padrao ?? 0}
-                      onChange={(e) =>
-                        setPrecosEditando((prev) => ({
-                          ...prev,
-                          [tipo]: {
-                            ativo: true,
-                            valor_padrao: Number(e.target.value) || 0,
-                          },
-                        }))
-                      }
-                      className="w-full rounded-xl border border-slate-300 px-3 py-1.5 text-sm text-right font-semibold"
+                      type="date"
+                      value={dataInicioCustom}
+                      onChange={(e) => setDataInicioCustom(e.target.value)}
+                      className="w-full min-w-0 max-w-full box-border px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Fim
+                    </label>
+                    <input
+                      type="date"
+                      value={dataFimCustom}
+                      onChange={(e) => setDataFimCustom(e.target.value)}
+                      className="w-full min-w-0 max-w-full box-border px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
                     />
                   </div>
                 </div>
-              ))}
+              )}
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-emerald-200 dark:border-emerald-800/70 shadow-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase text-emerald-700 dark:text-emerald-400">
+                  Renda Realizada (Feitos)
+                </span>
+                <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-xs font-bold">
+                  {resumoFinanceiro.qtdFeitos} concluídos
+                </span>
+              </div>
+              <p className="mt-2 text-3xl font-extrabold text-emerald-600 dark:text-emerald-400">
+                {formatarMoeda(resumoFinanceiro.rendaRealizada)}
+              </p>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase text-sky-700 dark:text-sky-400">
+                  Valor Pendente (Não Feitos)
+                </span>
+                <span className="px-2.5 py-0.5 rounded-full bg-sky-50 dark:bg-sky-950 text-sky-700 dark:text-sky-300 text-xs font-bold">
+                  {resumoFinanceiro.qtdPendentes} pendentes
+                </span>
+              </div>
+              <p className="mt-2 text-3xl font-extrabold text-[#1D4ED8] dark:text-sky-400">
+                {formatarMoeda(resumoFinanceiro.valorPendente)}
+              </p>
+            </div>
+
+            <div
+              style={{ backgroundColor: corPrimaria }}
+              className="text-white p-5 rounded-2xl shadow-md"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase text-white/80">
+                  Previsão Total do Período
+                </span>
+                <TrendingUp className="w-5 h-5 text-white/90" />
+              </div>
+              <p className="mt-2 text-3xl font-extrabold">
+                {formatarMoeda(resumoFinanceiro.previsaoTotal)}
+              </p>
+              <p className="mt-1 text-xs text-white/80">
+                Total de {resumoFinanceiro.qtdFeitos + resumoFinanceiro.qtdPendentes} serviços
+                registrados
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* ================= ABA VALORES (GESTOR) ================= */}
+        {aba === 'valores' && usuario.perfil === 'gestor' && (
+          <div className="space-y-3.5">
+            <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
+              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                Tabela de Valores Padrão
+              </h2>
+
+              <div className="space-y-2.5">
+                {Object.entries(precosEditaveis).map(([nomeTipo, dados]) => (
+                  <div
+                    key={nomeTipo}
+                    className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700"
+                  >
+                    <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
+                      <input
+                        type="checkbox"
+                        checked={dados.ativo}
+                        onChange={(e) =>
+                          setPrecosEditaveis((prev) => ({
+                            ...prev,
+                            [nomeTipo]: { ...dados, ativo: e.target.checked },
+                          }))
+                        }
+                      />
+                      {nomeTipo}
+                    </label>
+
+                    <div className="flex items-center gap-1">
+                      <span className="text-xs font-bold text-slate-500">R$</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={dados.valor_padrao}
+                        onChange={(e) =>
+                          setPrecosEditaveis((prev) => ({
+                            ...prev,
+                            [nomeTipo]: {
+                              ...dados,
+                              valor_padrao: parseFloat(e.target.value) || 0,
+                            },
+                          }))
+                        }
+                        className="w-24 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-right"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
 
               <button
-                type="submit"
+                type="button"
                 disabled={salvandoPrecos}
-                className="w-full rounded-xl bg-[#1D4ED8] text-white py-2.5 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                onClick={salvarTabelaPrecos}
+                style={{ backgroundColor: corPrimaria }}
+                className="w-full py-2.5 rounded-xl text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
               >
                 {salvandoPrecos ? 'Salvando...' : 'Salvar Tabela de Valores'}
               </button>
-            </form>
-          </div>
-        </div>
-      )}
+            </div>
 
-      {/* ABA 7: FUNCIONÁRIOS (GESTOR) */}
-      {aba === 'funcionarios' && ehGestor && (
-        <div className="p-4 space-y-4">
-          <div className="bg-white rounded-2xl border border-[#BAE6FD] p-4 shadow-sm">
-            <h2 className="text-base font-bold text-[#1E3A8A] mb-3 flex items-center gap-2">
-              <UserPlus className="w-4 h-4" /> Adicionar Funcionário
-            </h2>
-            <form onSubmit={cadastrarFuncionario} className="space-y-3">
-              <input
-                type="text"
-                required
-                placeholder="Nome completo"
-                value={novoFuncionario.nome}
-                onChange={(e) =>
-                  setNovoFuncionario({ ...novoFuncionario, nome: e.target.value })
-                }
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm"
-              />
-              <div className="grid grid-cols-2 gap-2.5">
-                <select
-                  value={novoFuncionario.perfil}
-                  onChange={(e) =>
-                    setNovoFuncionario({
-                      ...novoFuncionario,
-                      perfil: e.target.value as PerfilUsuario,
-                    })
-                  }
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                >
-                  <option value="tecnico">Técnico</option>
-                  <option value="gestor">Gestor</option>
-                </select>
+            <form
+              onSubmit={adicionarNovoTipoServicoPreco}
+              className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2.5"
+            >
+              <h3 className="text-xs font-extrabold uppercase text-slate-600 dark:text-slate-300">
+                + Adicionar Novo Tipo de Serviço
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <input
-                  type="text"
-                  placeholder="Telefone"
-                  value={novoFuncionario.telefone}
-                  onChange={(e) =>
-                    setNovoFuncionario({ ...novoFuncionario, telefone: e.target.value })
-                  }
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                  required
+                  placeholder="Nome (ex: Higienização)"
+                  value={novoTipoServicoNome}
+                  onChange={(e) => setNovoTipoServicoNome(e.target.value)}
+                  className="sm:col-span-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                />
+                <input
+                  required
+                  type="number"
+                  step="0.01"
+                  placeholder="Valor (R$)"
+                  value={novoTipoServicoValor}
+                  onChange={(e) => setNovoTipoServicoValor(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
                 />
               </div>
-              <input
-                type="email"
-                required
-                placeholder="E-mail de acesso"
-                value={novoFuncionario.email}
-                onChange={(e) =>
-                  setNovoFuncionario({ ...novoFuncionario, email: e.target.value })
-                }
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm"
-              />
-              <input
-                type="password"
-                required
-                minLength={6}
-                placeholder="Senha inicial (mín. 6 caracteres)"
-                value={novoFuncionario.senha}
-                onChange={(e) =>
-                  setNovoFuncionario({ ...novoFuncionario, senha: e.target.value })
-                }
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm"
-              />
               <button
                 type="submit"
-                disabled={salvandoFuncionario}
-                className="w-full rounded-xl bg-[#1D4ED8] text-white py-2.5 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                className="w-full py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
-                {salvandoFuncionario ? 'Cadastrando...' : 'Cadastrar na Equipe'}
+                Adicionar à Lista
               </button>
             </form>
           </div>
+        )}
 
-          <div className="space-y-2.5">
-            {tecnicos.map((tec) => (
-              <div
-                key={tec.id}
-                className="bg-white rounded-2xl border border-[#BAE6FD] p-3.5 flex items-center justify-between"
+        {/* ================= ABA EQUIPE (GESTOR) ================= */}
+        {aba === 'equipe' && usuario.perfil === 'gestor' && (
+          <div className="space-y-3">
+            <div className="bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                Equipe ({tecnicos.length})
+              </h2>
+              <button
+                type="button"
+                onClick={() => setModalFuncionario(true)}
+                style={{ backgroundColor: corPrimaria }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-white text-xs font-bold cursor-pointer"
               >
-                <div>
-                  <div className="font-bold text-sm text-slate-900">{tec.nome}</div>
-                  <div className="text-xs text-slate-500">
-                    {tec.email} • {tec.perfil === 'gestor' ? 'Gestor' : 'Técnico'}
-                  </div>
+                <Plus className="w-3.5 h-3.5" />
+                Novo Funcionário
+              </button>
+            </div>
+
+            {tecnicos.map((func) => (
+              <div
+                key={func.id}
+                className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <p className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                    {func.nome}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                    {func.email} • {func.perfil === 'gestor' ? 'Gestor' : 'Técnico'}
+                  </p>
                 </div>
-                {tec.id !== usuario.id && (
+
+                {func.id !== usuario.id && (
                   <button
                     type="button"
-                    onClick={() => removerFuncionario(tec)}
-                    className="rounded-xl border border-red-200 bg-red-50 text-red-700 p-2 cursor-pointer"
-                    title="Remover acesso"
+                    onClick={() => removerFuncionario(func)}
+                    aria-label="Excluir funcionário"
+                    className="p-2 rounded-xl bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900 cursor-pointer shrink-0"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -1855,641 +2240,658 @@ export default function MobileFieldApp() {
               </div>
             ))}
           </div>
-        </div>
-      )}
-
-      {/* BARRA DE NAVEGAÇÃO INFERIOR DINÂMICA POR PERFIL */}
-      <nav className="fixed bottom-0 left-0 right-0 max-w-2xl mx-auto bg-white border-t border-slate-200 flex items-center justify-around py-2 px-1 z-30 overflow-x-auto">
-        {abasPermitidas.includes('agenda') && (
-          <button
-            type="button"
-            onClick={() => setAba('agenda')}
-            className={`flex flex-col items-center gap-0.5 px-2 py-1 text-[11px] font-semibold cursor-pointer ${
-              aba === 'agenda' ? 'text-[#1D4ED8]' : 'text-slate-400'
-            }`}
-          >
-            <Calendar className="w-5 h-5" />
-            Agenda
-          </button>
         )}
+      </main>
 
-        {abasPermitidas.includes('clientes') && (
-          <button
-            type="button"
-            onClick={() => setAba('clientes')}
-            className={`flex flex-col items-center gap-0.5 px-2 py-1 text-[11px] font-semibold cursor-pointer ${
-              aba === 'clientes' ? 'text-[#1D4ED8]' : 'text-slate-400'
-            }`}
-          >
-            <Users className="w-5 h-5" />
-            Clientes
-          </button>
-        )}
-
-        {abasPermitidas.includes('preventiva') && (
-          <button
-            type="button"
-            onClick={() => setAba('preventiva')}
-            className={`relative flex flex-col items-center gap-0.5 px-2 py-1 text-[11px] font-semibold cursor-pointer ${
-              aba === 'preventiva' ? 'text-[#1D4ED8]' : 'text-slate-400'
-            }`}
-          >
-            <ShieldAlert className="w-5 h-5" />
-            Preventiva
-            {preventivasPendentes.length > 0 && (
-              <span className="absolute -top-0.5 right-1 bg-amber-500 text-white text-[9px] font-extrabold rounded-full px-1.5">
-                {preventivasPendentes.length}
-              </span>
-            )}
-          </button>
-        )}
-
-        {abasPermitidas.includes('contratos') && (
-          <button
-            type="button"
-            onClick={() => setAba('contratos')}
-            className={`flex flex-col items-center gap-0.5 px-2 py-1 text-[11px] font-semibold cursor-pointer ${
-              aba === 'contratos' ? 'text-[#1D4ED8]' : 'text-slate-400'
-            }`}
-          >
-            <FileText className="w-5 h-5" />
-            Contratos
-          </button>
-        )}
-
-        {abasPermitidas.includes('financeiro') && (
-          <button
-            type="button"
-            onClick={() => setAba('financeiro')}
-            className={`flex flex-col items-center gap-0.5 px-2 py-1 text-[11px] font-semibold cursor-pointer ${
-              aba === 'financeiro' ? 'text-[#1D4ED8]' : 'text-slate-400'
-            }`}
-          >
-            <DollarSign className="w-5 h-5" />
-            Financeiro
-          </button>
-        )}
-
-        {abasPermitidas.includes('valores') && (
-          <button
-            type="button"
-            onClick={() => setAba('valores')}
-            className={`flex flex-col items-center gap-0.5 px-2 py-1 text-[11px] font-semibold cursor-pointer ${
-              aba === 'valores' ? 'text-[#1D4ED8]' : 'text-slate-400'
-            }`}
-          >
-            <Sliders className="w-5 h-5" />
-            Valores
-          </button>
-        )}
-
-        {abasPermitidas.includes('funcionarios') && (
-          <button
-            type="button"
-            onClick={() => setAba('funcionarios')}
-            className={`flex flex-col items-center gap-0.5 px-2 py-1 text-[11px] font-semibold cursor-pointer ${
-              aba === 'funcionarios' ? 'text-[#1D4ED8]' : 'text-slate-400'
-            }`}
-          >
-            <Bell className="w-5 h-5" />
-            Equipe
-          </button>
-        )}
+      {/* Navegação Inferior */}
+      <nav className="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-2 py-2 flex justify-around z-30">
+        {abasDisponiveis.map((item) => {
+          const ativa = aba === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setAba(item.id)}
+              style={ativa ? { color: corPrimaria } : undefined}
+              className={`relative flex flex-col items-center gap-1 py-1 px-2.5 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                ativa
+                  ? 'bg-sky-50/80 dark:bg-slate-800'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+              {item.badge !== undefined && (
+                <span className="absolute -top-0.5 right-1 min-w-4 h-4 px-1 rounded-full bg-red-600 text-white text-[10px] font-extrabold flex items-center justify-center">
+                  {item.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </nav>
 
-      {/* MODAL NOVO / EDITAR CLIENTE */}
+      {/* ================= MODAL CLIENTE (NOVO / EDITAR) ================= */}
       {modalCliente && (
-        <div className="fixed inset-0 bg-slate-900/50 flex items-end sm:items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-3xl max-w-md w-full p-5 max-h-[90vh] overflow-y-auto shadow-2xl">
-            <h3 className="text-base font-bold text-[#1E3A8A] mb-3">
-              {clienteEditandoId ? 'Editar Cliente' : 'Cadastrar Cliente'}
+        <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-end sm:items-center justify-center p-3">
+          <form
+            onSubmit={salvarCliente}
+            className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-md max-h-[90vh] overflow-y-auto p-5 space-y-3 border border-slate-200 dark:border-slate-800"
+          >
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+              {clienteEditandoId ? 'Editar Cliente' : 'Cadastrar Cliente & Localização'}
             </h3>
-            <form onSubmit={salvarCliente} className="space-y-3">
+
+            <input
+              required
+              placeholder="Nome completo do cliente"
+              value={novoCliente.nome}
+              onChange={(e) => setNovoCliente({ ...novoCliente, nome: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+            />
+
+            <input
+              required
+              placeholder="Telefone / WhatsApp (ex: 5562999990000)"
+              value={novoCliente.telefone_whatsapp}
+              onChange={(e) =>
+                setNovoCliente({ ...novoCliente, telefone_whatsapp: e.target.value })
+              }
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+            />
+
+            <div className="grid grid-cols-2 gap-2">
               <input
-                type="text"
-                required
-                placeholder="Nome do Cliente / Empresa"
-                value={novoCliente.nome}
-                onChange={(e) => setNovoCliente({ ...novoCliente, nome: e.target.value })}
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm"
+                placeholder="CEP (auto-preenche)"
+                value={novoCliente.cep}
+                onChange={(e) => {
+                  setNovoCliente({ ...novoCliente, cep: e.target.value });
+                  buscarCepHTTPS(e.target.value);
+                }}
+                className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
               />
-              <input
-                type="text"
-                required
-                placeholder="WhatsApp (ex: (62) 99999-0000)"
-                value={novoCliente.telefone_whatsapp}
-                onChange={(e) =>
-                  setNovoCliente({ ...novoCliente, telefone_whatsapp: e.target.value })
-                }
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm"
-              />
-
-              <div className="grid grid-cols-3 gap-2">
-                <input
-                  type="text"
-                  required
-                  placeholder="Rua / Av."
-                  value={novoCliente.rua}
-                  onChange={(e) => setNovoCliente({ ...novoCliente, rua: e.target.value })}
-                  className="col-span-2 rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                />
-                <input
-                  type="text"
-                  required
-                  placeholder="Nº"
-                  value={novoCliente.numero}
-                  onChange={(e) => setNovoCliente({ ...novoCliente, numero: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  required
-                  placeholder="Bairro"
-                  value={novoCliente.bairro}
-                  onChange={(e) => setNovoCliente({ ...novoCliente, bairro: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                />
-                <input
-                  type="text"
-                  required
-                  placeholder="Cidade"
-                  value={novoCliente.cidade}
-                  onChange={(e) => setNovoCliente({ ...novoCliente, cidade: e.target.value })}
-                  className="rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                />
-              </div>
-
               <button
                 type="button"
-                onClick={capturarGPSAtual}
-                className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#E0F2FE] text-[#1E3A8A] py-2 text-xs font-semibold cursor-pointer"
+                onClick={capturarGpsAtual}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-sky-50 dark:bg-sky-950 text-sky-900 dark:text-sky-200 text-xs font-bold cursor-pointer"
               >
                 <Crosshair className="w-4 h-4" />
-                {novoCliente.latitude
-                  ? 'GPS Capturado (' + novoCliente.latitude + ', ' + novoCliente.longitude + ')'
-                  : 'Capturar Coordenadas GPS Atuais'}
+                {novoCliente.latitude ? 'GPS Capturado!' : 'Capturar GPS'}
               </button>
+            </div>
 
-              {config?.campos_extras_aparelho && (
-                <div className="grid grid-cols-3 gap-2 pt-1">
+            <div className="grid grid-cols-3 gap-2">
+              <input
+                required
+                placeholder="Rua / Avenida"
+                value={novoCliente.rua}
+                onChange={(e) => setNovoCliente({ ...novoCliente, rua: e.target.value })}
+                className="col-span-2 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+              <input
+                required
+                placeholder="Nº"
+                value={novoCliente.numero}
+                onChange={(e) => setNovoCliente({ ...novoCliente, numero: e.target.value })}
+                className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                required
+                placeholder="Bairro"
+                value={novoCliente.bairro}
+                onChange={(e) => setNovoCliente({ ...novoCliente, bairro: e.target.value })}
+                className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+              <input
+                required
+                placeholder="Cidade"
+                value={novoCliente.cidade}
+                onChange={(e) => setNovoCliente({ ...novoCliente, cidade: e.target.value })}
+                className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+            </div>
+
+            <input
+              placeholder="Complemento / Ponto de referência"
+              value={novoCliente.complemento_referencia}
+              onChange={(e) =>
+                setNovoCliente({ ...novoCliente, complemento_referencia: e.target.value })
+              }
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+            />
+
+            <input
+              placeholder="Observações de acesso (portão, interfone...)"
+              value={novoCliente.observacoes}
+              onChange={(e) => setNovoCliente({ ...novoCliente, observacoes: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+            />
+
+            {config?.campos_extras_aparelho !== false && (
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+                <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                  Aparelho Principal
+                </p>
+                <div className="grid grid-cols-2 gap-2">
                   <input
-                    type="text"
-                    placeholder="Marca AC"
+                    placeholder="Marca (ex: Daikin, LG)"
                     value={novoCliente.marca_aparelho}
                     onChange={(e) =>
                       setNovoCliente({ ...novoCliente, marca_aparelho: e.target.value })
                     }
-                    className="rounded-xl border border-slate-300 px-2.5 py-2 text-xs"
+                    className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                   />
                   <input
-                    type="text"
-                    placeholder="BTUs"
+                    placeholder="Modelo (ex: Inverter)"
+                    value={novoCliente.modelo_aparelho}
+                    onChange={(e) =>
+                      setNovoCliente({ ...novoCliente, modelo_aparelho: e.target.value })
+                    }
+                    className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                  />
+                  <input
+                    placeholder="BTUs (ex: 12.000 BTUs)"
                     value={novoCliente.btus_aparelho}
                     onChange={(e) =>
                       setNovoCliente({ ...novoCliente, btus_aparelho: e.target.value })
                     }
-                    className="rounded-xl border border-slate-300 px-2.5 py-2 text-xs"
+                    className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                   />
                   <input
-                    type="text"
-                    placeholder="Ambiente"
+                    placeholder="Ambiente (ex: Sala)"
                     value={novoCliente.ambiente_aparelho}
                     onChange={(e) =>
                       setNovoCliente({ ...novoCliente, ambiente_aparelho: e.target.value })
                     }
-                    className="rounded-xl border border-slate-300 px-2.5 py-2 text-xs"
+                    className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                   />
                 </div>
-              )}
-
-              <div className="flex justify-end gap-2 pt-3">
-                <button
-                  type="button"
-                  onClick={() => setModalCliente(false)}
-                  className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-semibold cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-xl bg-[#1D4ED8] text-white px-5 py-2 text-xs font-semibold cursor-pointer"
-                >
-                  Salvar Cliente
-                </button>
               </div>
-            </form>
-          </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setModalCliente(false)}
+                className="px-4 py-2 text-xs font-bold text-slate-500 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                style={{ backgroundColor: corPrimaria }}
+                className="px-5 py-2.5 rounded-xl text-white text-xs font-bold cursor-pointer"
+              >
+                Salvar Cliente
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
-      {/* MODAL NOVO / EDITAR SERVIÇO (AGENDA + PERGUNTA PREVENTIVA) */}
+      {/* ================= MODAL SERVIÇO (NOVO / EDITAR) ================= */}
       {modalServico && (
-        <div className="fixed inset-0 bg-slate-900/50 flex items-end sm:items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-3xl max-w-md w-full p-5 shadow-2xl max-h-[90vh] overflow-y-auto overflow-x-hidden">
-            <h3 className="text-base font-bold text-[#1E3A8A] mb-3">
+        <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-end sm:items-center justify-center p-3">
+          <form
+            onSubmit={salvarServico}
+            className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-md max-h-[90vh] overflow-y-auto p-5 space-y-3 border border-slate-200 dark:border-slate-800"
+          >
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
               {servicoEditandoId ? 'Editar Serviço' : 'Agendar Serviço'}
             </h3>
-            <form onSubmit={salvarServico} className="space-y-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Cliente</label>
-                <select
+
+            <select
+              required
+              value={novoServico.cliente_id}
+              onChange={(e) => setNovoServico({ ...novoServico, cliente_id: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+            >
+              <option value="">Selecione o cliente...</option>
+              {clientes.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.nome} — {c.bairro}
+                </option>
+              ))}
+            </select>
+
+            {clienteSelecionadoNovoServico && (
+              <div className="p-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-xs text-sky-900 dark:text-sky-200 flex items-center gap-2">
+                <MapPin className="w-4 h-4 shrink-0" />
+                <span>
+                  {clienteSelecionadoNovoServico.rua}, {clienteSelecionadoNovoServico.numero} (
+                  {clienteSelecionadoNovoServico.cidade})
+                </span>
+              </div>
+            )}
+
+            {/* Data e Horário espaçados sem sobreposição */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full">
+              <div className="min-w-0">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Data
+                </label>
+                <input
+                  type="date"
                   required
-                  value={novoServico.cliente_id}
+                  value={novoServico.data_agendamento}
                   onChange={(e) =>
-                    setNovoServico({ ...novoServico, cliente_id: e.target.value })
+                    setNovoServico({ ...novoServico, data_agendamento: e.target.value })
                   }
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                >
-                  <option value="">Selecione o cliente...</option>
-                  {clientes.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.nome}
-                    </option>
-                  ))}
-                </select>
+                  className="w-full min-w-0 max-w-full box-border px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                />
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div className="w-full min-w-0 max-w-full overflow-hidden">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Data</label>
-                  <input
-                    type="date"
-                    required
-                    value={novoServico.data_agendamento}
-                    onChange={(e) =>
-                      setNovoServico({ ...novoServico, data_agendamento: e.target.value })
-                    }
-                    className="w-full max-w-full min-w-0 box-border rounded-xl border border-slate-300 px-2.5 py-2 text-sm"
-                  />
-                </div>
-                <div className="w-full min-w-0 max-w-full overflow-hidden">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Horário
-                  </label>
-                  <input
-                    type="time"
-                    required
-                    value={novoServico.hora_agendamento}
-                    onChange={(e) =>
-                      setNovoServico({ ...novoServico, hora_agendamento: e.target.value })
-                    }
-                    className="w-full max-w-full min-w-0 box-border rounded-xl border border-slate-300 px-2.5 py-2 text-sm"
-                  />
-                </div>
+              <div className="min-w-0">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Horário
+                </label>
+                <input
+                  type="time"
+                  required
+                  value={novoServico.hora_agendamento}
+                  onChange={(e) =>
+                    setNovoServico({ ...novoServico, hora_agendamento: e.target.value })
+                  }
+                  className="w-full min-w-0 max-w-full box-border px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                />
               </div>
+            </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Tipo de Serviço
-                  </label>
-                  <select
-                    value={novoServico.tipo_servico}
-                    onChange={(e) => {
-                      const tipo = e.target.value as TipoServicoHVAC;
-                      const sug = precosEditando[tipo]?.valor_padrao;
-                      setNovoServico({
-                        ...novoServico,
-                        tipo_servico: tipo,
-                        valor: sug !== undefined ? String(sug.toFixed(2)) : novoServico.valor,
-                      });
-                    }}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                  >
-                    <option value="Limpeza">Limpeza</option>
-                    <option value="Instalacao">Instalação</option>
-                    <option value="Manutencao">Manutenção</option>
-                    <option value="Recarga de Gas">Recarga de Gás</option>
-                    <option value="Reparo">Reparo</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Valor (R$)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    required
-                    value={novoServico.valor}
-                    onChange={(e) => setNovoServico({ ...novoServico, valor: e.target.value })}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-
-              {/* Pergunta sobre próxima preventiva ao concluir */}
-              <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-3">
-                <label className="block text-xs font-bold text-[#1E3A8A] mb-1">
-                  Manutenção Preventiva (após concluir o serviço)
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Tipo de Serviço
                 </label>
                 <select
-                  value={novoServico.periodicidade_preventiva}
-                  onChange={(e) =>
+                  value={novoServico.tipo_servico}
+                  onChange={(e) => {
+                    const tipo = e.target.value;
+                    const precoSugerido = precosEditaveis[tipo]?.valor_padrao;
                     setNovoServico({
                       ...novoServico,
-                      periodicidade_preventiva: e.target.value as PeriodicidadePreventivaServico,
-                    })
-                  }
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+                      tipo_servico: tipo,
+                      valor:
+                        precoSugerido !== undefined
+                          ? precoSugerido.toFixed(2)
+                          : novoServico.valor,
+                    });
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
                 >
-                  <option value="nenhuma">Não gerar preventiva</option>
-                  <option value="bimestral">Bimestral (próxima em 2 meses)</option>
-                  <option value="trimestral">Trimestral (próxima em 3 meses)</option>
-                  <option value="semestral">Semestral (próxima em 6 meses)</option>
-                  <option value="anual">Anual (próxima em 12 meses)</option>
-                </select>
-                <p className="text-[11px] text-slate-500 mt-1">
-                  A próxima data só será enviada para a aba Preventiva quando este serviço for
-                  marcado como concluído.
-                </p>
-              </div>
-
-              {config?.modulo_agenda_avancada && tecnicos.length > 0 && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Técnico Responsável
-                  </label>
-                  <select
-                    value={novoServico.tecnico_id}
-                    onChange={(e) =>
-                      setNovoServico({ ...novoServico, tecnico_id: e.target.value })
-                    }
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                  >
-                    <option value="">Selecionar técnico...</option>
-                    {tecnicos.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.nome}
+                  {Object.entries(precosEditaveis)
+                    .filter(([, cfg]) => cfg.ativo)
+                    .map(([nome]) => (
+                      <option key={nome} value={nome}>
+                        {nome}
                       </option>
                     ))}
-                  </select>
-                </div>
-              )}
+                </select>
+              </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Observações Técnicas
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Valor (R$)
                 </label>
-                <textarea
-                  rows={2}
-                  value={novoServico.descricao}
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  required
+                  placeholder="Valor (R$)"
+                  value={novoServico.valor}
+                  onChange={(e) => setNovoServico({ ...novoServico, valor: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-bold"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                Frequência Preventiva (gerada ao concluir)
+              </label>
+              <select
+                value={novoServico.periodicidade_preventiva}
+                onChange={(e) =>
+                  setNovoServico({
+                    ...novoServico,
+                    periodicidade_preventiva: e.target.value as PeriodicidadePreventivaServico,
+                  })
+                }
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              >
+                <option value="nenhuma">Nenhuma (serviço único)</option>
+                <option value="bimestral">Bimestral (a cada 2 meses)</option>
+                <option value="trimestral">Trimestral (a cada 3 meses)</option>
+                <option value="semestral">Semestral (a cada 6 meses)</option>
+                <option value="anual">Anual (a cada 12 meses)</option>
+              </select>
+            </div>
+
+            <select
+              value={novoServico.tecnico_id}
+              onChange={(e) => setNovoServico({ ...novoServico, tecnico_id: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+            >
+              {tecnicos
+                .filter((t) => t.ativo)
+                .map((t) => (
+                  <option key={t.id} value={t.id}>
+                    Técnico: {t.nome}
+                  </option>
+                ))}
+            </select>
+
+            <textarea
+              rows={2}
+              placeholder="Descrição técnica do serviço..."
+              value={novoServico.descricao}
+              onChange={(e) => setNovoServico({ ...novoServico, descricao: e.target.value })}
+              className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+            />
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setModalServico(false)}
+                className="px-4 py-2 text-xs font-bold text-slate-500 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                style={{ backgroundColor: corPrimaria }}
+                className="px-5 py-2.5 rounded-xl text-white text-xs font-bold cursor-pointer"
+              >
+                {servicoEditandoId ? 'Salvar Alterações' : 'Confirmar Agendamento'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ================= MODAL CONTRATO (NOVO / EDITAR) ================= */}
+      {modalContrato && (
+        <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-end sm:items-center justify-center p-3">
+          <form
+            onSubmit={salvarContrato}
+            className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-md max-h-[90vh] overflow-y-auto p-5 space-y-3 border border-slate-200 dark:border-slate-800"
+          >
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+              {contratoEditandoId ? 'Editar Contrato' : 'Novo Contrato Preventivo'}
+            </h3>
+
+            <select
+              required
+              value={novoContrato.cliente_id}
+              onChange={(e) => setNovoContrato({ ...novoContrato, cliente_id: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+            >
+              <option value="">Selecione o cliente...</option>
+              {clientes.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.nome} — {c.telefone_whatsapp}
+                </option>
+              ))}
+            </select>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Periodicidade
+                </label>
+                <select
+                  value={novoContrato.periodicidade}
                   onChange={(e) =>
-                    setNovoServico({ ...novoServico, descricao: e.target.value })
+                    setNovoContrato({
+                      ...novoContrato,
+                      periodicidade: e.target.value as PeriodicidadeContrato,
+                    })
                   }
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                >
+                  <option value="mensal">Mensal</option>
+                  <option value="bimestral">Bimestral</option>
+                  <option value="trimestral">Trimestral</option>
+                  <option value="semestral">Semestral</option>
+                  <option value="anual">Anual</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Valor Recorrente (R$)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={novoContrato.valor_recorrente}
+                  onChange={(e) =>
+                    setNovoContrato({ ...novoContrato, valor_recorrente: e.target.value })
+                  }
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-bold"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="min-w-0">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Data de Início
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={novoContrato.data_inicio}
+                  onChange={(e) =>
+                    setNovoContrato({ ...novoContrato, data_inicio: e.target.value })
+                  }
+                  className="w-full min-w-0 max-w-full box-border px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
                 />
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setModalServico(false)}
-                  className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-semibold cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-xl bg-[#1D4ED8] text-white px-5 py-2 text-xs font-semibold cursor-pointer"
-                >
-                  {servicoEditandoId ? 'Salvar Alterações' : 'Confirmar Agendamento'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL NOVO / EDITAR CONTRATO + OPÇÃO DE CRIAR PRÓXIMA EXECUÇÃO */}
-      {modalContrato && (
-        <div className="fixed inset-0 bg-slate-900/50 flex items-end sm:items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-3xl max-w-md w-full p-5 shadow-2xl max-h-[90vh] overflow-y-auto overflow-x-hidden">
-            <h3 className="text-base font-bold text-[#1E3A8A] mb-3">
-              {contratoEditandoId ? 'Editar Contrato' : 'Novo Contrato Recorrente'}
-            </h3>
-
-            <form onSubmit={salvarContrato} className="space-y-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Cliente</label>
-                <select
+              <div className="min-w-0">
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                  Data de Renovação
+                </label>
+                <input
+                  type="date"
                   required
-                  value={formContrato.cliente_id}
+                  value={novoContrato.data_renovacao}
                   onChange={(e) =>
-                    setFormContrato({ ...formContrato, cliente_id: e.target.value })
+                    setNovoContrato({ ...novoContrato, data_renovacao: e.target.value })
                   }
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                >
-                  <option value="">Selecione o cliente...</option>
-                  {clientes.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.nome}
-                    </option>
-                  ))}
-                </select>
+                  className="w-full min-w-0 max-w-full box-border px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                />
               </div>
+            </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Periodicidade
-                  </label>
-                  <select
-                    value={formContrato.periodicidade}
-                    onChange={(e) => {
-                      const per = e.target.value as PeriodicidadeContrato;
-                      setFormContrato({
-                        ...formContrato,
-                        periodicidade: per,
-                        proxima_execucao: adicionarMesesISO(formContrato.data_inicio, per),
-                      });
-                    }}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                  >
-                    <option value="mensal">Mensal</option>
-                    <option value="bimestral">Bimestral</option>
-                    <option value="trimestral">Trimestral</option>
-                    <option value="semestral">Semestral</option>
-                    <option value="anual">Anual</option>
-                  </select>
-                </div>
+            <div className="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-xs text-sky-900 dark:text-sky-200">
+              Próxima execução calculada:{' '}
+              <strong>
+                {formatarDataBR(
+                  calcularProximaData(novoContrato.data_inicio, novoContrato.periodicidade)
+                )}
+              </strong>
+            </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Valor Recorrente (R$)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    required
-                    value={formContrato.valor_recorrente}
-                    onChange={(e) =>
-                      setFormContrato({ ...formContrato, valor_recorrente: e.target.value })
-                    }
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div className="w-full min-w-0 max-w-full overflow-hidden">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Data de Início
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={formContrato.data_inicio}
-                    onChange={(e) => {
-                      const novaInicio = e.target.value;
-                      setFormContrato({
-                        ...formContrato,
-                        data_inicio: novaInicio,
-                        proxima_execucao: adicionarMesesISO(
-                          novaInicio,
-                          formContrato.periodicidade
-                        ),
-                      });
-                    }}
-                    className="w-full max-w-full min-w-0 box-border rounded-xl border border-slate-300 px-2.5 py-2 text-sm"
-                  />
-                </div>
-
-                <div className="w-full min-w-0 max-w-full overflow-hidden">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Data de Renovação
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={formContrato.data_renovacao}
-                    onChange={(e) =>
-                      setFormContrato({ ...formContrato, data_renovacao: e.target.value })
-                    }
-                    className="w-full max-w-full min-w-0 box-border rounded-xl border border-slate-300 px-2.5 py-2 text-sm"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div className="w-full min-w-0 max-w-full overflow-hidden">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Próxima Execução
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={formContrato.proxima_execucao}
-                    onChange={(e) =>
-                      setFormContrato({ ...formContrato, proxima_execucao: e.target.value })
-                    }
-                    className="w-full max-w-full min-w-0 box-border rounded-xl border border-slate-300 px-2.5 py-2 text-sm"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Status</label>
-                  <select
-                    value={formContrato.status}
-                    onChange={(e) =>
-                      setFormContrato({
-                        ...formContrato,
-                        status: e.target.value as StatusContrato,
-                      })
-                    }
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                  >
-                    <option value="ativo">Ativo</option>
-                    <option value="vencido">Vencido</option>
-                    <option value="encerrado">Encerrado</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Opção de criar próxima execução na Agenda e atualizar Preventiva */}
-              <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-3 space-y-2.5">
-                <label className="flex items-start gap-2.5 text-xs font-bold text-[#1E3A8A] cursor-pointer">
+            {!contratoEditandoId && (
+              <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-2">
+                <label className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100 cursor-pointer">
                   <input
                     type="checkbox"
-                    className="mt-0.5"
-                    checked={formContrato.criar_proxima_execucao_agenda}
+                    checked={novoContrato.criar_proxima_execucao}
                     onChange={(e) =>
-                      setFormContrato({
-                        ...formContrato,
-                        criar_proxima_execucao_agenda: e.target.checked,
+                      setNovoContrato({
+                        ...novoContrato,
+                        criar_proxima_execucao: e.target.checked,
                       })
                     }
                   />
-                  <span>
-                    Criar próxima execução na Agenda e atualizar Preventiva automaticamente
-                  </span>
+                  Lançar próxima execução automaticamente na Agenda
                 </label>
 
-                {formContrato.criar_proxima_execucao_agenda && tecnicos.length > 0 && (
+                {novoContrato.criar_proxima_execucao && (
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      Técnico para esta execução (opcional)
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      Horário na Agenda
                     </label>
-                    <select
-                      value={formContrato.tecnico_id_execucao}
+                    <input
+                      type="time"
+                      value={novoContrato.hora_primeira_execucao}
                       onChange={(e) =>
-                        setFormContrato({
-                          ...formContrato,
-                          tecnico_id_execucao: e.target.value,
+                        setNovoContrato({
+                          ...novoContrato,
+                          hora_primeira_execucao: e.target.value,
                         })
                       }
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs"
-                    >
-                      <option value="">Atribuir depois</option>
-                      {tecnicos.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.nome}
-                        </option>
-                      ))}
-                    </select>
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                    />
                   </div>
                 )}
               </div>
+            )}
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Observações do Contrato
-                </label>
-                <textarea
-                  rows={2}
-                  value={formContrato.observacoes}
-                  onChange={(e) =>
-                    setFormContrato({ ...formContrato, observacoes: e.target.value })
-                  }
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                />
-              </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setModalContrato(false)}
+                className="px-4 py-2 text-xs font-bold text-slate-500 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                style={{ backgroundColor: corPrimaria }}
+                className="px-5 py-2.5 rounded-xl text-white text-xs font-bold cursor-pointer"
+              >
+                Salvar Contrato
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setModalContrato(false)}
-                  className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-semibold cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={salvandoContrato}
-                  className="rounded-xl bg-[#1D4ED8] text-white px-5 py-2 text-xs font-semibold cursor-pointer disabled:opacity-60"
-                >
-                  {salvandoContrato
-                    ? 'Salvando...'
-                    : contratoEditandoId
-                    ? 'Salvar Contrato'
-                    : 'Criar Contrato'}
-                </button>
-              </div>
-            </form>
+      {/* ================= CONFIRMAÇÃO EXCLUIR CONTRATO ================= */}
+      {contratoExcluirAlvo && (
+        <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 max-w-sm w-full border border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="flex items-center gap-2 text-red-600">
+              <ShieldAlert className="w-5 h-5" />
+              <h4 className="font-extrabold text-sm">Excluir Contrato?</h4>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Deseja realmente remover o contrato de{' '}
+              <strong>{contratoExcluirAlvo.clientes?.nome}</strong>? Esta ação não pode ser
+              desfeita.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setContratoExcluirAlvo(null)}
+                className="px-3.5 py-2 text-xs font-bold text-slate-500 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={confirmarExcluirContrato}
+                className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold cursor-pointer"
+              >
+                Confirmar Exclusão
+              </button>
+            </div>
           </div>
+        </div>
+      )}
+
+      {/* ================= MODAL NOVO FUNCIONÁRIO ================= */}
+      {modalFuncionario && (
+        <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-end sm:items-center justify-center p-3">
+          <form
+            onSubmit={cadastrarNovoFuncionario}
+            className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-md p-5 space-y-3 border border-slate-200 dark:border-slate-800"
+          >
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+              Cadastrar Funcionário
+            </h3>
+
+            <input
+              required
+              placeholder="Nome completo"
+              value={novoFuncionario.nome}
+              onChange={(e) => setNovoFuncionario({ ...novoFuncionario, nome: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+            />
+
+            <input
+              required
+              type="email"
+              placeholder="E-mail de acesso"
+              value={novoFuncionario.email}
+              onChange={(e) =>
+                setNovoFuncionario({ ...novoFuncionario, email: e.target.value })
+              }
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+            />
+
+            <input
+              required
+              type="password"
+              minLength={6}
+              placeholder="Senha inicial (mín. 6 caracteres)"
+              value={novoFuncionario.senha}
+              onChange={(e) =>
+                setNovoFuncionario({ ...novoFuncionario, senha: e.target.value })
+              }
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+            />
+
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                placeholder="Telefone / WhatsApp"
+                value={novoFuncionario.telefone}
+                onChange={(e) =>
+                  setNovoFuncionario({ ...novoFuncionario, telefone: e.target.value })
+                }
+                className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+              <select
+                value={novoFuncionario.perfil}
+                onChange={(e) =>
+                  setNovoFuncionario({
+                    ...novoFuncionario,
+                    perfil: e.target.value as PerfilUsuario,
+                  })
+                }
+                className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              >
+                <option value="tecnico">Técnico</option>
+                <option value="gestor">Gestor</option>
+              </select>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setModalFuncionario(false)}
+                className="px-4 py-2 text-xs font-bold text-slate-500 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={salvandoFuncionario}
+                style={{ backgroundColor: corPrimaria }}
+                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                <Check className="w-3.5 h-3.5" />
+                {salvandoFuncionario ? 'Cadastrando...' : 'Salvar Funcionário'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

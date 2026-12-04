@@ -1,10 +1,28 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 input[type="date"],
 input[type="time"] {
-  width: 100%;
   max-width: 100%;
   min-width: 0;
   box-sizing: border-box;
+}
+
+/* Mantém largura total apenas nos campos dentro de formulários/modais */
+form input[type="date"],
+form input[type="time"] {
+  width: 100%;
   display: block;
+}
+
+/* Compacta a caixa de data da Agenda no iOS e Android */
+.input-data-compacta {
+  width: auto !important;
+  max-width: 142px;
+  height: 34px;
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
 }
