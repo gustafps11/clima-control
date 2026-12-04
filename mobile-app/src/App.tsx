@@ -111,6 +111,40 @@ function gerarLinksNavegacao(cliente: Cliente) {
   };
 }
 
+function MarcaEmpresa({
+  empresa,
+  config,
+  size = 40,
+  subtitle,
+}: {
+  empresa: Empresa | null;
+  config: ConfiguracaoAmbiente | null;
+  size?: number;
+  subtitle?: string;
+}) {
+  if (config && config.exibir_logo_topo === false) {
+    return null;
+  }
+
+  if (empresa?.logo_url) {
+    return (
+      <div className="flex items-center gap-3 select-none">
+        <img
+          src={empresa.logo_url}
+          alt={`Logo ${empresa.nome}`}
+          style={{ width: size, height: size }}
+          className="rounded-xl border border-slate-200/80 bg-white object-contain p-1 dark:border-slate-700"
+        />
+        {subtitle && (
+          <span className="text-xs font-semibold opacity-75">{subtitle}</span>
+        )}
+      </div>
+    );
+  }
+
+  return <ClimaControlLogo size={size} showText={Boolean(subtitle)} subtitle={subtitle} />;
+}
+
 export default function MobileFieldApp() {
   const hojeISO = new Date().toISOString().split('T')[0];
 
@@ -210,6 +244,12 @@ export default function MobileFieldApp() {
     perfil: 'tecnico' as Extract<PerfilUsuario, 'gestor' | 'tecnico'>,
   });
 
+  const corPrimaria = useMemo(() => {
+    const cor = config?.cor_primaria_custom?.trim();
+    if (cor && /^#[0-9A-Fa-f]{3,8}$/.test(cor)) return cor;
+    return '#1E3A8A';
+  }, [config?.cor_primaria_custom]);
+
   const ehGestor = usuario?.perfil === 'gestor';
 
   useEffect(() => {
@@ -293,6 +333,20 @@ export default function MobileFieldApp() {
         },
         () => {
           carregarDadosOperacionais(empresa.id);
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'empresas',
+          filter: `id=eq.${empresa.id}`,
+        },
+        (payload: RealtimePostgresChangesPayload<Empresa>) => {
+          if (payload.new && 'id' in payload.new) {
+            setEmpresa(payload.new as Empresa);
+          }
         }
       )
       .on(
@@ -1071,14 +1125,19 @@ export default function MobileFieldApp() {
     : 'bg-white border-slate-200 text-slate-900';
 
   const classeInput = temaEscuro
-    ? 'min-w-0 w-full box-border rounded-xl border border-slate-700 bg-slate-800 px-3 py-2.5 text-sm text-slate-100 focus:border-blue-500 focus:outline-none'
-    : 'min-w-0 w-full box-border rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none';
+    ? 'min-w-0 w-full box-border rounded-xl border border-slate-700 bg-slate-800 px-3 py-2.5 text-sm text-slate-100 focus:outline-none'
+    : 'min-w-0 w-full box-border rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 focus:outline-none';
 
   if (carregando && !usuario) {
     return (
       <div className={`${classesBase} flex items-center justify-center p-6`}>
         <div className="flex flex-col items-center gap-3 text-center">
-          <ClimaControlLogo size={48} subtitle="ClimaControl" />
+          <MarcaEmpresa
+            empresa={empresa}
+            config={config}
+            size={48}
+            subtitle={config?.subtitulo_app || 'ClimaControl'}
+          />
           <p className="text-sm font-medium opacity-75">Carregando operação...</p>
         </div>
       </div>
@@ -1090,7 +1149,12 @@ export default function MobileFieldApp() {
       <div className={`${classesBase} flex flex-col justify-center p-4 sm:p-6`}>
         <div className={`mx-auto w-full max-w-md rounded-2xl border p-6 shadow-sm ${classeCard}`}>
           <div className="mb-6 flex items-start justify-between gap-2">
-            <ClimaControlLogo size={48} subtitle="Operação & Manutenção HVAC" />
+            <MarcaEmpresa
+              empresa={empresa}
+              config={config}
+              size={48}
+              subtitle={config?.subtitulo_app || 'Operação & Manutenção HVAC'}
+            />
             <button
               type="button"
               onClick={() => setTemaEscuro((v) => !v)}
@@ -1135,7 +1199,8 @@ export default function MobileFieldApp() {
                 type="checkbox"
                 checked={manterConectado}
                 onChange={(e) => setManterConectado(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                style={{ accentColor: corPrimaria }}
+                className="h-4 w-4 rounded border-slate-300"
               />
               Manter conectado
             </label>
@@ -1149,7 +1214,8 @@ export default function MobileFieldApp() {
             <button
               type="submit"
               disabled={carregando}
-              className="w-full rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-60"
+              style={{ backgroundColor: corPrimaria }}
+              className="w-full rounded-xl px-4 py-3 text-sm font-semibold text-white transition hover:opacity-95 disabled:opacity-60"
             >
               {carregando ? 'Entrando...' : 'Entrar'}
             </button>
@@ -1178,7 +1244,7 @@ export default function MobileFieldApp() {
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
             <div className="shrink-0">
-              <ClimaControlLogo size={36} />
+              <MarcaEmpresa empresa={empresa} config={config} size={38} />
             </div>
             <div className="min-w-0">
               <h1 className="truncate text-base font-bold">{titulosAba[aba]}</h1>
@@ -1265,7 +1331,8 @@ export default function MobileFieldApp() {
                   <button
                     type="button"
                     onClick={() => abrirModalNovoServico()}
-                    className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
+                    style={{ backgroundColor: corPrimaria }}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-semibold text-white hover:opacity-95"
                   >
                     <Plus className="h-4 w-4" />
                     Novo Serviço
@@ -1274,20 +1341,24 @@ export default function MobileFieldApp() {
               </div>
 
               <div className="mt-3 flex flex-wrap gap-2">
-                {(['todos', 'pendentes', 'feitos'] as FiltroStatusAgenda[]).map((st) => (
-                  <button
-                    key={st}
-                    type="button"
-                    onClick={() => setFiltroStatusAgenda(st)}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold capitalize transition ${
-                      filtroStatusAgenda === st
-                        ? 'bg-blue-600 text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
-                    }`}
-                  >
-                    {st}
-                  </button>
-                ))}
+                {(['todos', 'pendentes', 'feitos'] as FiltroStatusAgenda[]).map((st) => {
+                  const ativo = filtroStatusAgenda === st;
+                  return (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setFiltroStatusAgenda(st)}
+                      style={ativo ? { backgroundColor: corPrimaria } : undefined}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold capitalize transition ${
+                        ativo
+                          ? 'text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -1317,7 +1388,10 @@ export default function MobileFieldApp() {
                           {srv.feito ? (
                             <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-500" />
                           ) : (
-                            <Circle className="mt-0.5 h-5 w-5 shrink-0 text-blue-500" />
+                            <Circle
+                              style={{ color: corPrimaria }}
+                              className="mt-0.5 h-5 w-5 shrink-0"
+                            />
                           )}
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2 text-xs font-semibold opacity-75">
@@ -1328,7 +1402,10 @@ export default function MobileFieldApp() {
                               <span>•</span>
                               <span>{formatarDataBR(srv.data_agendamento)}</span>
                               <span>•</span>
-                              <span className="rounded-md bg-blue-500/10 px-2 py-0.5 text-blue-600 dark:text-blue-400">
+                              <span
+                                style={{ color: corPrimaria }}
+                                className="rounded-md bg-slate-100 px-2 py-0.5 dark:bg-slate-800"
+                              >
                                 {srv.tipo_servico}
                               </span>
                             </div>
@@ -1393,7 +1470,8 @@ export default function MobileFieldApp() {
               <button
                 type="button"
                 onClick={abrirModalNovoCliente}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
+                style={{ backgroundColor: corPrimaria }}
+                className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-semibold text-white hover:opacity-95"
               >
                 <Plus className="h-4 w-4" />
                 Novo Cliente
@@ -1437,7 +1515,10 @@ export default function MobileFieldApp() {
                       </div>
 
                       <p className="mt-2 flex items-start gap-1.5 text-xs opacity-80">
-                        <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-blue-500" />
+                        <MapPin
+                          style={{ color: corPrimaria }}
+                          className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                        />
                         <span>
                           {cli.rua}, {cli.numero} - {cli.bairro}, {cli.cidade}/{cli.estado}
                         </span>
@@ -1473,7 +1554,8 @@ export default function MobileFieldApp() {
                         <button
                           type="button"
                           onClick={() => abrirModalNovoServico(cli.id)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-blue-600/10 px-3 py-1.5 text-xs font-semibold text-blue-600 hover:bg-blue-600/20 dark:text-blue-400"
+                          style={{ color: corPrimaria }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-semibold hover:opacity-90 dark:bg-slate-800"
                         >
                           <Plus className="h-3.5 w-3.5" />
                           Agendar
@@ -1499,7 +1581,8 @@ export default function MobileFieldApp() {
               <button
                 type="button"
                 onClick={abrirModalNovoContrato}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
+                style={{ backgroundColor: corPrimaria }}
+                className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-semibold text-white hover:opacity-95"
               >
                 <Plus className="h-4 w-4" />
                 Novo Contrato
@@ -1529,7 +1612,10 @@ export default function MobileFieldApp() {
                             <h3 className="text-base font-bold">
                               {ctr.clientes?.nome || 'Cliente'}
                             </h3>
-                            <span className="rounded-full bg-blue-500/10 px-2.5 py-0.5 text-xs font-semibold capitalize text-blue-600 dark:text-blue-400">
+                            <span
+                              style={{ color: corPrimaria }}
+                              className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold capitalize dark:bg-slate-800"
+                            >
                               {ctr.periodicidade}
                             </span>
                             <span
@@ -1569,7 +1655,7 @@ export default function MobileFieldApp() {
                         </div>
                         <div>
                           <span className="block opacity-65">Próxima Execução</span>
-                          <strong className="font-semibold text-blue-600 dark:text-blue-400">
+                          <strong style={{ color: corPrimaria }} className="font-semibold">
                             {formatarDataBR(ctr.proxima_execucao)}
                           </strong>
                         </div>
@@ -1622,7 +1708,7 @@ export default function MobileFieldApp() {
                 <p className="mt-1 text-xl font-bold">{preventivasHoje.length}</p>
               </div>
               <div className={`rounded-2xl border p-3 ${classeCard}`}>
-                <span className="text-[11px] font-semibold text-blue-600 dark:text-blue-400">
+                <span style={{ color: corPrimaria }} className="text-[11px] font-semibold">
                   Próximas
                 </span>
                 <p className="mt-1 text-xl font-bold">{preventivasProximas.length}</p>
@@ -1659,7 +1745,7 @@ export default function MobileFieldApp() {
                                   ? 'bg-red-500/15 text-red-700 dark:text-red-300'
                                   : ehHoje
                                   ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                                  : 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                                  : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'
                               }`}
                             >
                               <AlertTriangle className="h-3.5 w-3.5" />
@@ -1752,20 +1838,24 @@ export default function MobileFieldApp() {
                     { id: 'mes', label: 'Este mês' },
                     { id: 'personalizado', label: 'Personalizado' },
                   ] as Array<{ id: FiltroPeriodo; label: string }>
-                ).map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => setFiltroPeriodo(p.id)}
-                    className={`min-w-0 truncate rounded-xl px-3 py-2 text-xs font-semibold transition ${
-                      filtroPeriodo === p.id
-                        ? 'bg-blue-600 text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
-                    }`}
-                  >
-                    {p.label}
-                  </button>
-                ))}
+                ).map((p) => {
+                  const ativo = filtroPeriodo === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setFiltroPeriodo(p.id)}
+                      style={ativo ? { backgroundColor: corPrimaria } : undefined}
+                      className={`min-w-0 truncate rounded-xl px-3 py-2 text-xs font-semibold transition ${
+                        ativo
+                          ? 'text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
               </div>
 
               {filtroPeriodo === 'personalizado' && (
@@ -1806,7 +1896,10 @@ export default function MobileFieldApp() {
               </div>
 
               <div className={`rounded-2xl border p-4 ${classeCard}`}>
-                <span className="flex items-center gap-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400">
+                <span
+                  style={{ color: corPrimaria }}
+                  className="flex items-center gap-1.5 text-xs font-semibold"
+                >
                   <Clock className="h-4 w-4" />
                   Previsto
                 </span>
@@ -1836,7 +1929,8 @@ export default function MobileFieldApp() {
               <button
                 type="button"
                 onClick={abrirModalNovoFuncionario}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
+                style={{ backgroundColor: corPrimaria }}
+                className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-semibold text-white hover:opacity-95"
               >
                 <UserPlus className="h-4 w-4" />
                 Novo Funcionário
@@ -1852,7 +1946,10 @@ export default function MobileFieldApp() {
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="text-base font-bold">{func.nome}</h3>
-                      <span className="rounded-full bg-blue-500/10 px-2.5 py-0.5 text-xs font-semibold capitalize text-blue-600 dark:text-blue-400">
+                      <span
+                        style={{ color: corPrimaria }}
+                        className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold capitalize dark:bg-slate-800"
+                      >
                         {func.perfil}
                       </span>
                       <span
@@ -1898,8 +1995,9 @@ export default function MobileFieldApp() {
           <button
             type="button"
             onClick={() => setAba('agenda')}
+            style={aba === 'agenda' ? { color: corPrimaria } : undefined}
             className={`flex flex-col items-center justify-center py-2.5 text-[11px] font-semibold ${
-              aba === 'agenda' ? 'text-blue-600 dark:text-blue-400' : 'opacity-65'
+              aba === 'agenda' ? '' : 'opacity-65'
             }`}
           >
             <Calendar className="mb-0.5 h-4 w-4" />
@@ -1909,8 +2007,9 @@ export default function MobileFieldApp() {
           <button
             type="button"
             onClick={() => setAba('clientes')}
+            style={aba === 'clientes' ? { color: corPrimaria } : undefined}
             className={`flex flex-col items-center justify-center py-2.5 text-[11px] font-semibold ${
-              aba === 'clientes' ? 'text-blue-600 dark:text-blue-400' : 'opacity-65'
+              aba === 'clientes' ? '' : 'opacity-65'
             }`}
           >
             <Users className="mb-0.5 h-4 w-4" />
@@ -1920,8 +2019,9 @@ export default function MobileFieldApp() {
           <button
             type="button"
             onClick={() => setAba('contratos')}
+            style={aba === 'contratos' ? { color: corPrimaria } : undefined}
             className={`flex flex-col items-center justify-center py-2.5 text-[11px] font-semibold ${
-              aba === 'contratos' ? 'text-blue-600 dark:text-blue-400' : 'opacity-65'
+              aba === 'contratos' ? '' : 'opacity-65'
             }`}
           >
             <FileText className="mb-0.5 h-4 w-4" />
@@ -1931,8 +2031,9 @@ export default function MobileFieldApp() {
           <button
             type="button"
             onClick={() => setAba('preventiva')}
+            style={aba === 'preventiva' ? { color: corPrimaria } : undefined}
             className={`relative flex flex-col items-center justify-center py-2.5 text-[11px] font-semibold ${
-              aba === 'preventiva' ? 'text-blue-600 dark:text-blue-400' : 'opacity-65'
+              aba === 'preventiva' ? '' : 'opacity-65'
             }`}
           >
             <ShieldCheck className="mb-0.5 h-4 w-4" />
@@ -1947,8 +2048,9 @@ export default function MobileFieldApp() {
           <button
             type="button"
             onClick={() => setAba('financeiro')}
+            style={aba === 'financeiro' ? { color: corPrimaria } : undefined}
             className={`flex flex-col items-center justify-center py-2.5 text-[11px] font-semibold ${
-              aba === 'financeiro' ? 'text-blue-600 dark:text-blue-400' : 'opacity-65'
+              aba === 'financeiro' ? '' : 'opacity-65'
             }`}
           >
             <DollarSign className="mb-0.5 h-4 w-4" />
@@ -1959,8 +2061,9 @@ export default function MobileFieldApp() {
             <button
               type="button"
               onClick={() => setAba('equipe')}
+              style={aba === 'equipe' ? { color: corPrimaria } : undefined}
               className={`flex flex-col items-center justify-center py-2.5 text-[11px] font-semibold ${
-                aba === 'equipe' ? 'text-blue-600 dark:text-blue-400' : 'opacity-65'
+                aba === 'equipe' ? '' : 'opacity-65'
               }`}
             >
               <UserPlus className="mb-0.5 h-4 w-4" />
@@ -2065,7 +2168,8 @@ export default function MobileFieldApp() {
                 <button
                   type="submit"
                   disabled={salvando}
-                  className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                  style={{ backgroundColor: corPrimaria }}
+                  className="rounded-xl px-4 py-2 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-60"
                 >
                   {salvando ? 'Salvando...' : 'Criar Funcionário'}
                 </button>
@@ -2199,7 +2303,8 @@ export default function MobileFieldApp() {
                 <button
                   type="submit"
                   disabled={salvando}
-                  className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                  style={{ backgroundColor: corPrimaria }}
+                  className="rounded-xl px-4 py-2 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-60"
                 >
                   {salvando ? 'Salvando...' : 'Salvar'}
                 </button>
@@ -2332,7 +2437,8 @@ export default function MobileFieldApp() {
                 <button
                   type="submit"
                   disabled={salvando}
-                  className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                  style={{ backgroundColor: corPrimaria }}
+                  className="rounded-xl px-4 py-2 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-60"
                 >
                   {salvando ? 'Salvando...' : 'Salvar Serviço'}
                 </button>
@@ -2481,7 +2587,8 @@ export default function MobileFieldApp() {
                 <button
                   type="submit"
                   disabled={salvando}
-                  className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                  style={{ backgroundColor: corPrimaria }}
+                  className="rounded-xl px-4 py-2 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-60"
                 >
                   {salvando ? 'Salvando...' : 'Criar Contrato'}
                 </button>
